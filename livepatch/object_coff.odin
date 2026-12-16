@@ -5,8 +5,6 @@ import pe "core:debug/pe"
 import "core:slice"
 import "core:strings"
 
-OBJECT_EXT :: ".obj"
-
 Loaded_Object :: struct {
 	path: string,
 	data: []byte,
