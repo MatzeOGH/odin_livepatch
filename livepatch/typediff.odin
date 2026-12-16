@@ -14,7 +14,7 @@ diff_types :: proc(old_table, new_table: []^runtime.Type_Info, allocator := cont
 		if new_type == nil {
 			continue
 		}
-		named := new_type.variant.(runtime.Type_Info_Named) or_continue
+		named := new_type.variant.(^runtime.Type_Info_Named) or_continue
 		name := Type_Name{named.pkg, named.name}
 		old_types := (old_by_name[name] or_continue)[:]
 		new_types := new_by_name[name][:]
@@ -38,7 +38,7 @@ named_types :: proc(table: []^runtime.Type_Info, allocator: runtime.Allocator) -
 		if type_info == nil {
 			continue
 		}
-		named := type_info.variant.(runtime.Type_Info_Named) or_continue
+		named := type_info.variant.(^runtime.Type_Info_Named) or_continue
 		name := Type_Name{named.pkg, named.name}
 		if name not_in by_name {
 			by_name[name] = make([dynamic]^runtime.Type_Info, allocator)
@@ -47,8 +47,8 @@ named_types :: proc(table: []^runtime.Type_Info, allocator: runtime.Allocator) -
 	}
 	for _, &types in by_name {
 		slice.sort_by(types[:], proc(a, b: ^runtime.Type_Info) -> bool {
-			a_loc := a.variant.(runtime.Type_Info_Named).loc
-			b_loc := b.variant.(runtime.Type_Info_Named).loc
+			a_loc := a.variant.(^runtime.Type_Info_Named).loc
+			b_loc := b.variant.(^runtime.Type_Info_Named).loc
 			if a_loc == nil || b_loc == nil {
 				return a_loc == nil && b_loc != nil
 			}
@@ -66,7 +66,7 @@ Type_Name :: struct {
 }
 
 file_of :: proc(type_info: ^runtime.Type_Info) -> string {
-	loc := type_info.variant.(runtime.Type_Info_Named).loc
+	loc := type_info.variant.(^runtime.Type_Info_Named).loc
 	return loc.file_path if loc != nil else ""
 }
 
@@ -92,11 +92,11 @@ elem_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 	return types_equal(left, right)
 }
 
-named_of :: proc(type_info: ^runtime.Type_Info) -> (runtime.Type_Info_Named, bool) {
+named_of :: proc(type_info: ^runtime.Type_Info) -> (^runtime.Type_Info_Named, bool) {
 	if type_info == nil {
-		return {}, false
+		return nil, false
 	}
-	return type_info.variant.(runtime.Type_Info_Named)
+	return type_info.variant.(^runtime.Type_Info_Named)
 }
 
 types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
@@ -112,85 +112,85 @@ types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 	}
 
 	#partial switch left_variant in left.variant {
-	case runtime.Type_Info_Named:
-		right_variant := right.variant.(runtime.Type_Info_Named) or_return
+	case ^runtime.Type_Info_Named:
+		right_variant := right.variant.(^runtime.Type_Info_Named) or_return
 		if left_variant.name != right_variant.name || left_variant.pkg != right_variant.pkg {
 			return false
 		}
 		return types_equal(left_variant.base, right_variant.base)
 
-	case runtime.Type_Info_Integer:
-		right_variant := right.variant.(runtime.Type_Info_Integer) or_return
+	case ^runtime.Type_Info_Integer:
+		right_variant := right.variant.(^runtime.Type_Info_Integer) or_return
 		return left_variant.signed == right_variant.signed && left_variant.endianness == right_variant.endianness
 
-	case runtime.Type_Info_Float:
-		right_variant := right.variant.(runtime.Type_Info_Float) or_return
+	case ^runtime.Type_Info_Float:
+		right_variant := right.variant.(^runtime.Type_Info_Float) or_return
 		return left_variant.endianness == right_variant.endianness
 
-	case runtime.Type_Info_String:
-		right_variant := right.variant.(runtime.Type_Info_String) or_return
+	case ^runtime.Type_Info_String:
+		right_variant := right.variant.(^runtime.Type_Info_String) or_return
 		return left_variant.is_cstring == right_variant.is_cstring && left_variant.encoding == right_variant.encoding
 
-	case runtime.Type_Info_Pointer:
-		right_variant := right.variant.(runtime.Type_Info_Pointer) or_return
+	case ^runtime.Type_Info_Pointer:
+		right_variant := right.variant.(^runtime.Type_Info_Pointer) or_return
 		return elem_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Multi_Pointer:
-		right_variant := right.variant.(runtime.Type_Info_Multi_Pointer) or_return
+	case ^runtime.Type_Info_Multi_Pointer:
+		right_variant := right.variant.(^runtime.Type_Info_Multi_Pointer) or_return
 		return elem_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Soa_Pointer:
-		right_variant := right.variant.(runtime.Type_Info_Soa_Pointer) or_return
+	case ^runtime.Type_Info_Soa_Pointer:
+		right_variant := right.variant.(^runtime.Type_Info_Soa_Pointer) or_return
 		return elem_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Dynamic_Array:
-		right_variant := right.variant.(runtime.Type_Info_Dynamic_Array) or_return
+	case ^runtime.Type_Info_Dynamic_Array:
+		right_variant := right.variant.(^runtime.Type_Info_Dynamic_Array) or_return
 		return elem_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Slice:
-		right_variant := right.variant.(runtime.Type_Info_Slice) or_return
+	case ^runtime.Type_Info_Slice:
+		right_variant := right.variant.(^runtime.Type_Info_Slice) or_return
 		return elem_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Fixed_Capacity_Dynamic_Array:
-		right_variant := right.variant.(runtime.Type_Info_Fixed_Capacity_Dynamic_Array) or_return
+	case ^runtime.Type_Info_Fixed_Capacity_Dynamic_Array:
+		right_variant := right.variant.(^runtime.Type_Info_Fixed_Capacity_Dynamic_Array) or_return
 		return left_variant.capacity == right_variant.capacity && elem_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Map:
-		right_variant := right.variant.(runtime.Type_Info_Map) or_return
+	case ^runtime.Type_Info_Map:
+		right_variant := right.variant.(^runtime.Type_Info_Map) or_return
 		return elem_equal(left_variant.key, right_variant.key) && elem_equal(left_variant.value, right_variant.value)
 
-	case runtime.Type_Info_Procedure:
-		right_variant := right.variant.(runtime.Type_Info_Procedure) or_return
+	case ^runtime.Type_Info_Procedure:
+		right_variant := right.variant.(^runtime.Type_Info_Procedure) or_return
 		return left_variant.variadic == right_variant.variadic && left_variant.convention == right_variant.convention
 
-	case runtime.Type_Info_Array:
-		right_variant := right.variant.(runtime.Type_Info_Array) or_return
+	case ^runtime.Type_Info_Array:
+		right_variant := right.variant.(^runtime.Type_Info_Array) or_return
 		return left_variant.count == right_variant.count && types_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Enumerated_Array:
-		right_variant := right.variant.(runtime.Type_Info_Enumerated_Array) or_return
+	case ^runtime.Type_Info_Enumerated_Array:
+		right_variant := right.variant.(^runtime.Type_Info_Enumerated_Array) or_return
 		return left_variant.count == right_variant.count && types_equal(left_variant.index, right_variant.index) && types_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Simd_Vector:
-		right_variant := right.variant.(runtime.Type_Info_Simd_Vector) or_return
+	case ^runtime.Type_Info_Simd_Vector:
+		right_variant := right.variant.(^runtime.Type_Info_Simd_Vector) or_return
 		return left_variant.count == right_variant.count && types_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Matrix:
-		right_variant := right.variant.(runtime.Type_Info_Matrix) or_return
+	case ^runtime.Type_Info_Matrix:
+		right_variant := right.variant.(^runtime.Type_Info_Matrix) or_return
 		if left_variant.row_count != right_variant.row_count || left_variant.column_count != right_variant.column_count || left_variant.layout != right_variant.layout {
 			return false
 		}
 		return types_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Bit_Set:
-		right_variant := right.variant.(runtime.Type_Info_Bit_Set) or_return
+	case ^runtime.Type_Info_Bit_Set:
+		right_variant := right.variant.(^runtime.Type_Info_Bit_Set) or_return
 		if left_variant.lower != right_variant.lower || left_variant.upper != right_variant.upper {
 			return false
 		}
 		return types_equal(left_variant.underlying, right_variant.underlying) && types_equal(left_variant.elem, right_variant.elem)
 
-	case runtime.Type_Info_Struct:
-		right_variant := right.variant.(runtime.Type_Info_Struct) or_return
+	case ^runtime.Type_Info_Struct:
+		right_variant := right.variant.(^runtime.Type_Info_Struct) or_return
 		if left_variant.field_count != right_variant.field_count || left_variant.flags != right_variant.flags {
 			return false
 		}
@@ -204,8 +204,8 @@ types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 		}
 		return true
 
-	case runtime.Type_Info_Union:
-		right_variant := right.variant.(runtime.Type_Info_Union) or_return
+	case ^runtime.Type_Info_Union:
+		right_variant := right.variant.(^runtime.Type_Info_Union) or_return
 		if len(left_variant.variants) != len(right_variant.variants) || left_variant.tag_offset != right_variant.tag_offset {
 			return false
 		}
@@ -219,8 +219,8 @@ types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 		}
 		return true
 
-	case runtime.Type_Info_Enum:
-		right_variant := right.variant.(runtime.Type_Info_Enum) or_return
+	case ^runtime.Type_Info_Enum:
+		right_variant := right.variant.(^runtime.Type_Info_Enum) or_return
 		if len(left_variant.names) != len(right_variant.names) {
 			return false
 		}
@@ -231,8 +231,8 @@ types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 		}
 		return types_equal(left_variant.base, right_variant.base)
 
-	case runtime.Type_Info_Bit_Field:
-		right_variant := right.variant.(runtime.Type_Info_Bit_Field) or_return
+	case ^runtime.Type_Info_Bit_Field:
+		right_variant := right.variant.(^runtime.Type_Info_Bit_Field) or_return
 		if left_variant.field_count != right_variant.field_count {
 			return false
 		}
@@ -246,8 +246,8 @@ types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 		}
 		return types_equal(left_variant.backing_type, right_variant.backing_type)
 
-	case runtime.Type_Info_Parameters:
-		right_variant := right.variant.(runtime.Type_Info_Parameters) or_return
+	case ^runtime.Type_Info_Parameters:
+		right_variant := right.variant.(^runtime.Type_Info_Parameters) or_return
 		return len(left_variant.types) == len(right_variant.types)
 	}
 
