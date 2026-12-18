@@ -197,8 +197,8 @@ copy_fields :: proc(dst: rawptr, dst_type: ^runtime.Type_Info, src: rawptr, src_
 	dt := runtime.type_info_base(dst_type)
 	st := runtime.type_info_base(src_type)
 	#partial switch d in dt.variant {
-	case runtime.Type_Info_Struct:
-		if s, ok := st.variant.(runtime.Type_Info_Struct); ok {
+	case ^runtime.Type_Info_Struct:
+		if s, ok := st.variant.(^runtime.Type_Info_Struct); ok {
 			for i in 0 ..< d.field_count {
 				for j in 0 ..< s.field_count {
 					if d.names[i] == s.names[j] {
@@ -208,8 +208,8 @@ copy_fields :: proc(dst: rawptr, dst_type: ^runtime.Type_Info, src: rawptr, src_
 			}
 			return
 		}
-	case runtime.Type_Info_Array:
-		if s, ok := st.variant.(runtime.Type_Info_Array); ok {
+	case ^runtime.Type_Info_Array:
+		if s, ok := st.variant.(^runtime.Type_Info_Array); ok {
 			for i in 0 ..< min(d.count, s.count) {
 				copy_fields(rawptr(uintptr(dst) + uintptr(i * d.elem_size)), d.elem, rawptr(uintptr(src) + uintptr(i * s.elem_size)), s.elem)
 			}
