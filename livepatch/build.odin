@@ -2,6 +2,7 @@
 package livepatch
 
 import "core:os"
+import "core:slice"
 import "core:path/filepath"
 
 build_output_dir :: proc(allocator := context.temp_allocator) -> (dir: string, err: Error) {
@@ -22,15 +23,7 @@ build_output_dir :: proc(allocator := context.temp_allocator) -> (dir: string, e
 	return joined, nil
 }
 
-run_build :: proc(build_script, output_dir: string) -> Error {
-	script := build_script
-	if !filepath.is_abs(script) {
-		if exe_dir, exe_err := os.get_executable_directory(context.temp_allocator); exe_err == nil {
-			if abs, join_err := filepath.join({exe_dir, script}, context.temp_allocator); join_err == nil {
-				script = abs
-			}
-		}
-	}
+run_build :: proc(command: []string, output_dir: string) -> Error {
 
 	// If ODIN is not set, the script uses the compiler that built this exe.
 	if _, found := os.lookup_env("ODIN", context.temp_allocator); !found {
@@ -42,7 +35,7 @@ run_build :: proc(build_script, output_dir: string) -> Error {
 	_ = os.set_env("LIVEPATCH_DEBUGGER", debugger_attached() ? "1" : "0")
 
 	desc := os.Process_Desc{
-		command = build_command(script, output_dir),
+		command = slice.concatenate([][]string{command, {output_dir}}, context.temp_allocator),
 	}
 	state, stdout, stderr, exec_err := os.process_exec(desc, context.temp_allocator)
 	if exec_err != nil {

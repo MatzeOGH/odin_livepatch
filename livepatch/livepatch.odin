@@ -21,8 +21,12 @@ PATCH_OUTPUT_DIRNAME :: "livepatch"
 
 when LIVEPATCH {
 
-	// Rebuilds and applies a patch. Blocking!
-	patch :: proc(build_script: string) -> Error {
+	// Rebuilds and applies a patch using the platform's script interpreter. Blocking!
+	patch_script :: proc(build_script: string) -> Error {
+		return patch_command({**BUILD_SCRIPT_COMMAND, build_script})
+	}
+	// Runs an executable with the build output directory appended to its arguments. Blocking!
+	patch_command :: proc(command: []string) -> Error {
 		if job.thread != nil {
 			return Patch_In_Progress{}
 		}
@@ -32,19 +36,27 @@ when LIVEPATCH {
 		}
 		defer virtual.arena_destroy(&arena)
 		context.temp_allocator = virtual.arena_allocator(&arena)
-		pending := prepare(build_script) or_return
+		pending := prepare(command) or_return
 		return apply(&pending)
 	}
 
-	// Builds a patch on a worker thread
-	patch_start :: proc(build_script: string) -> Error {
+	// Builds a patch on a worker thread.
+	patch_start_script :: proc(build_script: string) -> Error {
+		return patch_start_command({**BUILD_SCRIPT_COMMAND, build_script})
+	}
+
+	// Builds a patch on a worker thread. Copies the command and its arguments.
+	patch_start_command :: proc(command: []string) -> Error {
 		if job.thread != nil {
 			return Patch_In_Progress{}
 		}
 		if virtual.arena_init_growing(&job.arena) != nil {
 			return Build_Failed{kind = .Out_Of_Memory}
 		}
-		job.script = strings.clone(build_script)
+		job.command = make([]string, len(command))
+		for &s, i in job.command {
+			s = strings.clone(command[i])
+		}
 		job.done = false
 		job.thread = thread.create_and_start(worker)
 		return nil
@@ -56,7 +68,8 @@ when LIVEPATCH {
 		}
 		thread.destroy(job.thread) // the worker has returned, so this does not wait
 		job.thread = nil
-		delete(job.script)
+		for s in job.command do delete(s)
+		delete(job.command)
 		defer virtual.arena_destroy(&job.arena)
 		if job.err != nil {
 			return true, job.err
@@ -67,7 +80,7 @@ when LIVEPATCH {
 	job: struct {
 		thread:  ^thread.Thread,
 		arena:   virtual.Arena, // the worker's temp allocations, kept until the apply
-		script:  string,
+		command: []string,
 		pending: Pending,
 		err:     Error,
 		done:    bool, // pending and err are complete
@@ -75,7 +88,7 @@ when LIVEPATCH {
 
 	worker :: proc() {
 		context.temp_allocator = virtual.arena_allocator(&job.arena)
-		job.pending, job.err = prepare(job.script)
+		job.pending, job.err = prepare(job.command)
 		sync.atomic_store_explicit(&job.done, true, .Release)
 	}
 
@@ -87,7 +100,7 @@ when LIVEPATCH {
 		build_time, bind_time, link_time, diff_time: time.Duration,
 	}
 
-	prepare :: proc(build_script: string) -> (pending: Pending, err: Error) {
+	prepare :: proc(command: []string) -> (pending: Pending, err: Error) {
 		context.allocator = runtime.heap_allocator()
 		init() or_return
 
@@ -95,7 +108,7 @@ when LIVEPATCH {
 
 		remove_objects(output_dir)
 		phase_start := time.tick_now()
-		run_build(build_script, output_dir) or_return
+		run_build(command, output_dir) or_return
 		pending.build_time = time.tick_since(phase_start)
 
 		phase_start = time.tick_now()

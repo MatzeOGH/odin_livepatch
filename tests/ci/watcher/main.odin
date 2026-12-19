@@ -78,5 +78,5 @@ check :: proc(label: string, got, want: $T) {
 patch_to :: proc(v: int) -> lp.Error {
 	fmt.printfln("v%d", v)
 	os.set_env("VERSION", fmt.tprint(v))
-	return lp.patch(BUILD_SCRIPT)
+	return lp.patch(#directory+BUILD_SCRIPT)
 }

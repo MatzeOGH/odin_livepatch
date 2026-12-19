@@ -24,7 +24,7 @@ main :: proc() {
 	for v in 2 ..= 3 {
 		fmt.printfln("v%d", v)
 		os.set_env("VERSION", fmt.tprint(v))
-		check("patch_start", lp.patch_start(BUILD_SCRIPT), nil)
+		check("patch_start", lp.patch_start(#directory+BUILD_SCRIPT), nil)
 		polls := 0
 		for {
 			finished, err := lp.patch_poll()
@@ -60,5 +60,5 @@ check :: proc(label: string, got, want: $T) {
 patch_to :: proc(v: int) -> lp.Error {
 	fmt.printfln("v%d", v)
 	os.set_env("VERSION", fmt.tprint(v))
-	return lp.patch(BUILD_SCRIPT)
+	return lp.patch(#directory+BUILD_SCRIPT)
 }
