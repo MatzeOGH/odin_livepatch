@@ -70,9 +70,9 @@ Import the package with a relative path, a collection
 | `watch_start(root)`, `watch_poll(&w)`, `watch_stop(&w)` | Report a settled change to a `.odin` file below `root`. You call `patch()`. |
 | `error_delete(err)` | Free the strings in an error. |
 
-- `patch` and `patch_start` are procedure groups with two overloads:\
-  Passing `build_script: string` will run the script with `/bin/sh` on Linux and `cmd /c` on Windows.\
-  Passing `command: []string` will execute that command directly.
+`patch` and `patch_start` are procedure groups with two overloads:\
+Passing `build_script: string` will run the script with `/bin/sh` on Linux and `cmd /c` on Windows.\
+Passing `command: []string` will execute that command directly.
 
 On an error, nothing changes. See [Errors and crashes](#errors-and-crashes).
 
