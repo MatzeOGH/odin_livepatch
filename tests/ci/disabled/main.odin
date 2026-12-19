@@ -19,7 +19,7 @@ main :: proc() {
 		check("patch", patch_to(v), nil)
 		check("value: still v1", value(), 1)
 	}
-	check("patch_start", lp.patch_start(BUILD_SCRIPT), nil)
+	check("patch_start", lp.patch_start(#directory+BUILD_SCRIPT), nil)
 	finished, err := lp.patch_poll()
 	check("patch_poll: nothing", finished || err != nil, false)
 	w, werr := lp.watch_start(".")
@@ -49,5 +49,5 @@ check :: proc(label: string, got, want: $T) {
 patch_to :: proc(v: int) -> lp.Error {
 	fmt.printfln("v%d", v)
 	os.set_env("VERSION", fmt.tprint(v))
-	return lp.patch(BUILD_SCRIPT)
+	return lp.patch(#directory+BUILD_SCRIPT)
 }

@@ -74,6 +74,9 @@ Import the package with a relative path, a collection
 Passing `build_script: string` will run the script with `/bin/sh` on Linux and `cmd /c` on Windows.\
 Passing `command: []string` will execute that command directly.
 
+Both overloads inherit the running application's working directory and append the
+absolute object output directory as the last argument.
+
 On an error, nothing changes. See [Errors and crashes](#errors-and-crashes).
 
 On Linux, the pause uses signal 62. To use a different signal, set

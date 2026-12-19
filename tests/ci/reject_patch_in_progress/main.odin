@@ -24,10 +24,10 @@ main :: proc() {
 	checks(1)
 	fmt.println("v2")
 	os.set_env("VERSION", "2")
-	check("patch_start", lp.patch_start(BUILD_SCRIPT), nil)
-	_, rejected := lp.patch(BUILD_SCRIPT).(lp.Patch_In_Progress)
+	check("patch_start", lp.patch_start(#directory+BUILD_SCRIPT), nil)
+	_, rejected := lp.patch(#directory+BUILD_SCRIPT).(lp.Patch_In_Progress)
 	check("patch: Patch_In_Progress", rejected, true)
-	_, rejected = lp.patch_start(BUILD_SCRIPT).(lp.Patch_In_Progress)
+	_, rejected = lp.patch_start(#directory+BUILD_SCRIPT).(lp.Patch_In_Progress)
 	check("patch_start: Patch_In_Progress", rejected, true)
 	for {
 		finished, err := lp.patch_poll()
@@ -62,5 +62,5 @@ check :: proc(label: string, got, want: $T) {
 patch_to :: proc(v: int) -> lp.Error {
 	fmt.printfln("v%d", v)
 	os.set_env("VERSION", fmt.tprint(v))
-	return lp.patch(BUILD_SCRIPT)
+	return lp.patch(#directory+BUILD_SCRIPT)
 }
