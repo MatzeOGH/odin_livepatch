@@ -10,6 +10,12 @@ LIVEPATCH :: #config(LIVEPATCH, false)
 // The targets that livepatch patches. On any other, the API is a no-op stub.
 SUPPORTED_TARGET :: (ODIN_OS == .Windows || ODIN_OS == .Linux) && ODIN_ARCH == .amd64
 
+// Rebuild and apply a patch using a script path or an executable argument vector.
+patch :: proc {patch_script, patch_command}
+
+// Start a script or command on a worker thread; call patch_poll on the main thread.
+patch_start :: proc {patch_start_script, patch_start_command}
+
 // The sections of the migration hooks, for `@(link_section=...)`
 HOOK_PRE_SECTION  :: "lp_pre"
 HOOK_POST_SECTION :: "lp_post"

@@ -65,10 +65,14 @@ Import the package with a relative path, a collection
 
 | Procedure | Use |
 | --- | --- |
-| `patch(script)` | Build and apply a patch. Blocks for the build. |
-| `patch_start(script)`, `patch_poll()` | Build on a worker thread. Call `patch_poll()` each frame. It applies the patch when the build is done. |
+| `patch(script)` or `patch(command)` | Build and apply a patch. Blocks for the build. |
+| `patch_start(script)` or `patch_start(command)`, `patch_poll()` | Build on a worker thread. Call `patch_poll()` each frame to apply the finished patch. |
 | `watch_start(root)`, `watch_poll(&w)`, `watch_stop(&w)` | Report a settled change to a `.odin` file below `root`. You call `patch()`. |
 | `error_delete(err)` | Free the strings in an error. |
+
+- `patch` and `patch_start` are procedure groups with two overloads:\
+  Passing `build_script: string` will run the script with `/bin/sh` on Linux and `cmd /c` on Windows.\
+  Passing `command: []string` will execute that command directly.
 
 On an error, nothing changes. See [Errors and crashes](#errors-and-crashes).
 

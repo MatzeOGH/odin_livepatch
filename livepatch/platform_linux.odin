@@ -490,9 +490,7 @@ loaded_export :: proc(name: string) -> (addr: rawptr, ok: bool) {
 	return symbol_addr, symbol_addr != nil
 }
 
-build_command :: proc(script, output_dir: string) -> []string {
-	return slice.clone([]string{"/bin/sh", script, output_dir}, context.temp_allocator)
-}
+BUILD_SCRIPT_COMMAND :: [?]string{"/bin/sh"}
 
 // The linker of the patch module: a name to find on PATH, or a path. The environment
 // variable LIVEPATCH_LD overrides it. Empty: the first of LINKER_SEARCH that is on PATH.

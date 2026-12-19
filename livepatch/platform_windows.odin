@@ -301,10 +301,7 @@ loaded_export :: proc(name: string) -> (addr: rawptr, ok: bool) {
 	return
 }
 
-// The command that runs the build script
-build_command :: proc(script, output_dir: string) -> []string {
-	return slice.clone([]string{"cmd", "/c", script, output_dir}, context.temp_allocator)
-}
+BUILD_SCRIPT_COMMAND :: [?]string{"cmd", "/c"}
 
 // Links `<stem>.dll` for `base` with lld-link, and writes its `<stem>.map`.
 run_linker :: proc(objects: []Loaded_Object, absolute_object_path, stem: string, base: uintptr) -> Error {
