@@ -168,7 +168,7 @@ when LIVEPATCH {
 		context.allocator = runtime.heap_allocator()
 		phase_start := time.tick_now()
 		if !commit(&pending.merged, find_hooks_in_exe(HOOK_PRE_SECTION), find_hooks_in_exe(HOOK_POST_SECTION), pending.changed) {
-			return Commit_Failed{}
+			return Commit_Failed{os_error = code_error}
 		}
 		commit_time := time.tick_since(phase_start)
 

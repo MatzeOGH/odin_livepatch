@@ -143,8 +143,6 @@ make_exe_writable :: proc() -> Error {
 	return nil
 }
 
-code_error: os.Error
-
 replace_code_page :: proc(page: uintptr, keys: []rawptr) -> bool {
 	copy_page := posix.mmap(nil, uint(PAGE_SIZE), PROT_RW, {.PRIVATE, .ANONYMOUS})
 	if copy_page == posix.MAP_FAILED {

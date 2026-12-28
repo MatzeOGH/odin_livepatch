@@ -2,13 +2,17 @@
 package livepatch
 
 import "base:runtime"
+import "core:os"
 import "core:time"
 
 // Each attempt that fails the RIP check waits 1 ms
 MAX_ATTEMPTS :: 100
 
+code_error: os.Error // of the last failed write to the exe code
+
 // Returns false with no change if it finds no safe moment to write.
 commit :: proc(merged: ^Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []Type_Change) -> (ok: bool) {
+	code_error = nil
 	unwritten := make([dynamic]rawptr, 0, len(merged.redirects), context.temp_allocator) // keys of sites
 	for redirect in merged.redirects {
 		redirect_site := sites[redirect.from] or_return
