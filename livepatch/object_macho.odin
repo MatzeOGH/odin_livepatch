@@ -6,7 +6,6 @@ import "core:mem"
 import "core:slice"
 import "core:strings"
 
-OBJECT_EXT :: ".o"
 ENTRY_SYMBOL :: "lp$entry"
 
 Loaded_Object :: struct {
