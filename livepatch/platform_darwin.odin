@@ -35,6 +35,9 @@ exe_slide: uintptr
 exe_start: uintptr // without __PAGEZERO
 exe_end:   uintptr
 
+// A local symbol: strip removes it with the other local symbols, which patch() needs, and keeps
+// the global ones. So a stripped exe has no probe, and patch() returns No_Map.
+@(private = "file")
 exe_probe: u8
 
 exe_base :: proc "contextless" () -> uintptr {
@@ -53,7 +56,8 @@ load_exe_symbols :: proc(exe_path: string) {
 	probe_value: uintptr
 	found := false
 	for symbol in view.symbols {
-		if macho_symbol_section(view, symbol) != nil && macho_raw_name(view, symbol) == "_livepatch::exe_probe" {
+		name := macho_raw_name(view, symbol) // _livepatch::[platform_darwin.odin]::exe_probe
+		if macho_symbol_section(view, symbol) != nil && strings.has_prefix(name, "_livepatch::") && strings.has_suffix(name, "::exe_probe") {
 			probe_value, found = uintptr(symbol.n_value), true
 			break
 		}
