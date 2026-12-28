@@ -10,6 +10,7 @@ package main
 import lp "../../../livepatch"
 import "core:fmt"
 import "core:os"
+import "core:time"
 
 VERSION :: #config(VERSION, 1)
 LAST_VERSION :: 3
@@ -95,6 +96,9 @@ main :: proc() {
 	version_check(1)
 	for v in 2 ..= LAST_VERSION {
 		check("patch", patch_to(v), nil)
+		if os.get_env("RADDBG_WAIT", context.temp_allocator) != "" {
+			time.sleep(4 * time.Second) // debugger_raddbg.ps1 refreshes the breakpoints in this time
+		}
 		checks(v)
 		version_check(v)
 	}
