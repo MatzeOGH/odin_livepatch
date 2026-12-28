@@ -271,9 +271,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 				kept -= 1 // its ADDEND goes too
 			}
 
-			if marker_failed := add_fixup(&rewrite, section_index, u64(relocation.address), fixup); marker_failed != "" {
-				return nil, marker_failed
-			}
+			add_fixup(&rewrite, section_index, u64(relocation.address), fixup)
 		}
 		section.nreloc = u32(kept)
 	}
@@ -444,16 +442,22 @@ holding_symbol :: proc(rewrite: ^Macho_Rewrite, section_index: int, target: i64)
 	return
 }
 
-add_fixup :: proc(rewrite: ^Macho_Rewrite, section_index: int, site: u64, fixup: Fixup) -> (failed: string) {
+// The start of the atom that holds `address`. The linker can move each atom on its own, and an
+// atom starts at each symbol that is not an alternate entry.
+atom_start :: proc(rewrite: ^Macho_Rewrite, section_index: int, address: u64) -> u64 {
+	view := rewrite.object.view
+	#reverse for entry in symbols_upto(rewrite, section_index, address) {
+		if view.symbols[entry.index].n_desc & N_ALT_ENTRY == 0 {
+			return entry.value
+		}
+	}
+	return view.sections[section_index].addr
+}
+
+add_fixup :: proc(rewrite: ^Macho_Rewrite, section_index: int, site: u64, fixup: Fixup) {
 	view := rewrite.object.view
 	address := view.sections[section_index].addr + site
-	below := symbols_upto(rewrite, section_index, address)
-
-	if len(below) == 0 {
-		return "<reference outside every atom>"
-	}
-
-	start := below[len(below) - 1].value
+	start := atom_start(rewrite, section_index, address) // a marker inside an atom would split it
 	marker, found := rewrite.marker_at[{u64(section_index), start}]
 
 	if !found {
@@ -474,7 +478,6 @@ add_fixup :: proc(rewrite: ^Macho_Rewrite, section_index: int, site: u64, fixup:
 	fixup := fixup
 	fixup.marker, fixup.offset = marker, u32(address - start)
 	append(&rewrite.object.fixups, fixup)
-	return ""
 }
 
 ldr_to_add :: proc(bytes: []byte, site: int) -> bool {

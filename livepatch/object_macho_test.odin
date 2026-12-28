@@ -99,3 +99,27 @@ test_macho_outside_address :: proc(t: ^testing.T) {
 		testing.expectf(t, found == c.found && address == c.want, "symbol %d + %d: got %x %v, want %x %v", c.symbol, c.addend, address, found, c.want, c.found)
 	}
 }
+
+@(test)
+test_macho_marker_at_atom_start :: proc(t: ^testing.T) {
+	// _c is an alternate entry in the atom of _a. A marker at _c would split the atom.
+	names := "\x00_a\x00_c\x00"
+	symbols := []Nlist_64{
+		{n_strx = 1, n_type = N_SECT, n_sect = 1, n_value = 0x110},
+		{n_strx = 4, n_type = N_SECT, n_sect = 1, n_value = 0x120, n_desc = N_ALT_ENTRY},
+	}
+	object: Loaded_Object
+	merged: Merged
+	section: Section_64
+	rewrite := test_rewrite(symbols, names, &merged, &object, &section)
+	add_fixup(&rewrite, 0, 0x28, {}) // in _c
+	add_fixup(&rewrite, 0, 0x10, {}) // the start of _a
+	add_fixup(&rewrite, 0, 0x08, {}) // before each symbol: the atom of the section start
+	testing.expect_value(t, len(rewrite.markers), 2)
+	testing.expect_value(t, rewrite.markers[0].n_value, 0x110)
+	testing.expect_value(t, rewrite.markers[1].n_value, 0x100)
+	offsets := [3]u32{0x18, 0, 8}
+	for fixup, index in object.fixups {
+		testing.expect_value(t, fixup.offset, offsets[index])
+	}
+}

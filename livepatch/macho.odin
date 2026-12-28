@@ -130,6 +130,9 @@ N_SECT :: 0xE
 
 NO_SECT :: 0
 
+// n_desc of a defined symbol: it does not start an atom, but is in the atom of the symbol before it
+N_ALT_ENTRY :: 0x0200
+
 SECTION_TYPE                         :: 0x0000_00FF
 S_REGULAR                            :: 0x00
 S_ZEROFILL                           :: 0x01
