@@ -95,7 +95,7 @@ load_exe_symbols :: proc(exe_path: string) {
 			name        = fixed_name(&section.sectname),
 			start       = exe_slide + uintptr(section.addr),
 			size        = int(section.size),
-			code        = macho_is_code(section),
+			code        = macho_is_code(section) && fixed_name(&section.segname) == "__TEXT",
 			variable    = section_holds_variables(section),
 			file_offset = int(section.offset),
 			file_size   = len(bytes),
