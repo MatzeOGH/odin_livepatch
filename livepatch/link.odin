@@ -45,7 +45,7 @@ link_and_load :: proc(output_dir: string, objects: []Loaded_Object, merged: ^Mer
 	if link_err != nil {
 		return {}, link_err
 	}
-	return load_patch_module(stem, base, objects)
+	return load_patch_module(stem, base, objects, merged)
 }
 
 run_linker_command :: proc(command: []string) -> Error {

@@ -543,7 +543,7 @@ find_linker :: proc() -> (path, flags: string, ok: bool) {
 	return
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object, merged: ^Merged) -> (module: Patch_Module, err: Error) {
 	elf_path := strings.concatenate({stem, ".elf"}, context.temp_allocator)
 	attached := debugger_attached()
 	allocator := attached ? context.allocator : context.temp_allocator

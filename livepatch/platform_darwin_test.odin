@@ -41,3 +41,17 @@ test_undo_of :: proc(t: ^testing.T) {
 	_, keepable = undo_of(0xD100_C3E0) // sub x0, sp, #0x30: changes an argument
 	testing.expect(t, !keepable)
 }
+
+@(test)
+test_replace_debug_addresses :: proc(t: ^testing.T) {
+	// A length and DW_OP_addr with an address, two times. Only the first address has a replacement.
+	info := [?]u8{9, 3, 0xD8, 0xD4, 0x15, 0x04, 3, 0, 0, 0, 9, 3, 0xE0, 0xD4, 0x15, 0x04, 3, 0, 0, 0}
+	want := info
+	want[2], want[3], want[4], want[5] = 0x28, 0x17, 0x10, 0x00
+	replacements := make(map[u64]u64, context.temp_allocator)
+	replacements[0x3_0415_D4D8] = 0x3_0010_1728
+	replace_debug_addresses(info[:], replacements)
+	testing.expect_value(t, info, want)
+	replace_debug_addresses(info[:5], replacements) // too short for an address
+	testing.expect_value(t, info, want)
+}

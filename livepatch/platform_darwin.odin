@@ -1,6 +1,7 @@
 #+build darwin arm64
 package livepatch
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
@@ -310,6 +311,46 @@ make_dsym :: proc(module_path, stem: string) -> (dwarf: []byte, ok: bool) {
 	return dwarf, read_err == nil
 }
 
+// The module has its own copy of each kept variable, which the code does not use. The debug info
+// gives the address of that copy. This changes it to the live address, so lldb shows the live value.
+bind_debug_info :: proc(dwarf: []byte, module: Macho_View, merged: ^Merged) {
+	live_addresses := make(map[u64]u64, context.temp_allocator) // address of the copy -> live address
+	for symbol in module.symbols {
+		section := macho_symbol_section(module, symbol)
+		if section == nil || !section_holds_variables(section) {
+			continue
+		}
+		if live, kept := merged.defs[macho_symbol_name(module, symbol)]; kept {
+			live_addresses[symbol.n_value] = u64(uintptr(live))
+		}
+	}
+	view := parse_macho(dwarf) or_else Macho_View{}
+	for section in view.sections {
+		if fixed_name(&section.sectname) == "__debug_info" {
+			info := macho_section_bytes(dwarf, section) or_continue
+			replace_debug_addresses(info, live_addresses)
+		}
+	}
+}
+
+// Replaces the operand of each DW_OP_addr that is a key of `replacements`.
+// Note: this searches the bytes and does not parse the DWARF. Other data does not contain the
+// opcode and the full 8-byte address of a variable by chance.
+replace_debug_addresses :: proc(info: []byte, replacements: map[u64]u64) {
+	DW_OP_addr :: 0x03
+	SIZE :: 1 + size_of(u64)
+	for at := 0; at + SIZE <= len(info); at += 1 {
+		if info[at] != DW_OP_addr {
+			continue
+		}
+		operand := (^u64le)(&info[at + 1])
+		if replacement, found := replacements[u64(intrinsics.unaligned_load(operand))]; found {
+			intrinsics.unaligned_store(operand, u64le(replacement))
+			at += SIZE - 1
+		}
+	}
+}
+
 // Changes the copy of a Mach-O file that lldb reads through the JIT interface:
 // - lldb places the segments of a JIT file in order, and keeps the address of a segment only
 //   while it is above the sum of the sizes before it. __PAGEZERO, as large as the module
@@ -407,7 +448,7 @@ find_ld64_lld :: proc() -> (path: string, ok: bool) {
 	return on_path("ld64.lld")
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object, merged: ^Merged) -> (module: Patch_Module, err: Error) {
 	path := strings.concatenate({stem, ".macho"}, context.temp_allocator)
 	data, read_err := os.read_entire_file_from_path(path, context.temp_allocator)
 	if read_err != nil {
@@ -486,7 +527,9 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object)
 	if debugger_attached() {
 		// Kept on the heap: the debugger reads it from memory
 		symfile, made := make_dsym(path, stem)
-		if !made {
+		if made {
+			bind_debug_info(symfile, view, merged)
+		} else {
 			symfile = slice.clone(data) // the module: symbols, but no line information
 		}
 		prepare_jit_symfile(symfile)
