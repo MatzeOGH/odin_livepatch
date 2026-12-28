@@ -1,6 +1,7 @@
 # Odin Livepatch
 
-Change the code of a running Odin program without a restart. Windows and Linux, x64 only.
+Change the code of a running Odin program without a restart. Windows and Linux on x64, and
+macOS on Apple silicon (arm64).
 
 > **Build Odin from master!**
 
@@ -141,8 +142,8 @@ When `patch()` returns an error, the running program does not change.
 | `Unresolved_Symbol` | The new code uses a symbol that `patch()` cannot bind, such as a new `@thread_local`. |
 | `Global_Grew` | Linux: a global stored by value (or a `@static` local) is larger in the patch than its storage in the exe or in an earlier patch. New code would write past its end. `name`, `old_size` and `new_size` tell which. |
 | `Global_Needs_Init` | The patch adds a global whose initial value the startup code computes, such as `n := count()` or a `map` literal. A patch does not run the startup code, so the global would stay zero. `name` is the global. |
-| `Load_Failed` | The patch module could not be linked or loaded. `output` has the linker output. |
-| `Breakpoint_In_Redirect` | Windows: two debugger breakpoints block the redirect. See [Debugging](#debugging). |
+| `Load_Failed` | The patch module could not be linked or loaded. `output` has the linker output. macOS: also when `ld64.lld` is not installed. See [Linkers](#linkers). |
+| `Breakpoint_In_Redirect` | Debugger breakpoints at the start of a procedure block the redirect. See [Debugging](#debugging). |
 | `Commit_Failed` | The exe code could not be made writable. Linux: a hardened kernel or SELinux refuses `mprotect`. |
 | `Patch_In_Progress` | A patch from `patch_start()` is not finished. |
 
@@ -275,6 +276,13 @@ linkers are not used. If no known linker is found, `patch()` fails with `Load_Fa
 
 To add a linker, add its `--version` text and its flags to `LINKER_KINDS` in
 `livepatch/platform_linux.odin`.
+
+**macOS exe:** the linker that Odin uses (Apple `ld`) works. A stripped exe does not work.
+`patch()` then fails with `No_Map`.
+
+**macOS patch module:** `patch()` links it with `ld64.lld`. Install it with `brew install lld`.
+`patch()` looks for it in the Homebrew directories first, then on `PATH`. To use a different
+`ld64.lld`, set `LIVEPATCH_LINKER` to its full path.
 
 ## Debugging
 
