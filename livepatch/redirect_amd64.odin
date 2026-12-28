@@ -221,10 +221,9 @@ near_symbol_start :: proc(address: uintptr) -> bool {
 	return index < len(exe_starts) && exe_starts[index] < address + 5
 }
 
-// `unwritten` holds keys of sites. The exe code is writable, so it cannot fail.
-write_sites :: proc(unwritten: []rawptr) -> bool {
-	for key in unwritten {
-		redirect_site := &sites[key]
+// The exe code is writable, so it cannot fail.
+write_sites :: proc(unwritten: []^Redirect_Site) -> bool {
+	for redirect_site in unwritten {
 		write_site_bytes(redirect_site^)
 		flush_icache(redirect_site.site, REDIRECT_SIZE)
 		redirect_site.written = true

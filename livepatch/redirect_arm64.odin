@@ -175,19 +175,19 @@ site_word :: proc "contextless" (redirect_site: Redirect_Site) -> u32 {
 }
 
 // Writes all sites or none
-write_sites :: proc(unwritten: []rawptr) -> bool {
+write_sites :: proc(unwritten: []^Redirect_Site) -> bool {
 	if len(unwritten) == 0 {
 		return true
 	}
 	start, end := max(uintptr), uintptr(0)
-	for key in unwritten {
-		site := uintptr(sites[key].site)
+	for redirect_site in unwritten {
+		site := uintptr(redirect_site.site)
 		start = min(start, mem.align_backward_uintptr(site, PAGE_SIZE))
 		end = max(end, mem.align_forward_uintptr(site + REDIRECT_SIZE, PAGE_SIZE))
 	}
 	replace_code(start, end - start, unwritten) or_return
-	for key in unwritten {
-		(&sites[key]).written = true
+	for redirect_site in unwritten {
+		redirect_site.written = true
 	}
 	return true
 }

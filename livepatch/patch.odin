@@ -13,11 +13,14 @@ code_error: os.Error // of the last failed write to the exe code
 // Returns false with no code change if the threads do not stop or a write fails.
 commit :: proc(merged: ^Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []Type_Change) -> (ok: bool) {
 	code_error = nil
-	unwritten := make([dynamic]rawptr, 0, len(merged.redirects), context.temp_allocator) // keys of sites
-	for redirect in merged.redirects {
-		redirect_site := sites[redirect.from] or_return
+	// Pointers into sites: nothing is added to it before this procedure returns
+	redirect_sites := make([]^Redirect_Site, len(merged.redirects), context.temp_allocator)
+	unwritten := make([dynamic]^Redirect_Site, 0, len(merged.redirects), context.temp_allocator)
+	for redirect, i in merged.redirects {
+		redirect_site := (&sites[redirect.from]) or_return
+		redirect_sites[i] = redirect_site
 		if !redirect_site.written {
-			append(&unwritten, redirect.from)
+			append(&unwritten, redirect_site)
 		}
 	}
 
@@ -28,16 +31,13 @@ commit :: proc(merged: ^Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []
 		}
 	}
 
-	handles: Suspended_Threads
 	suspended := false
 	for _ in 0 ..< MAX_ATTEMPTS {
-		all_stopped: bool
-		handles, all_stopped = suspend_others()
-		if all_stopped && !ip_conflicts(handles, unwritten[:]) {
+		if suspend_others() && !ip_conflicts(unwritten[:]) {
 			suspended = true
 			break
 		}
-		resume_all(handles)
+		resume_all()
 		time.sleep(time.Millisecond)
 	}
 	if !suspended {
@@ -46,18 +46,18 @@ commit :: proc(merged: ^Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []
 	fire_hooks(pre_hooks, changed)
 
 	// Targets of new jumps, before write_sites
-	for redirect in merged.redirects {
-		if redirect_site := sites[redirect.from]; !redirect_site.written {
-			write_trampoline_target(redirect_site.trampoline, redirect.body)
+	for redirect, i in merged.redirects {
+		if !redirect_sites[i].written {
+			write_trampoline_target(redirect_sites[i].trampoline, redirect.body)
 		}
 	}
 	if !write_sites(unwritten[:]) {
-		resume_all(handles)
+		resume_all()
 		return false
 	}
 	// Targets of existing jumps, after write_sites: it can fail
-	for redirect in merged.redirects {
-		write_trampoline_target(sites[redirect.from].trampoline, redirect.body)
+	for redirect, i in merged.redirects {
+		write_trampoline_target(redirect_sites[i].trampoline, redirect.body)
 	}
 	for slot_target in merged.slot_targets {
 		write_trampoline_target(slot_target.from, slot_target.body)
@@ -67,14 +67,13 @@ commit :: proc(merged: ^Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []
 		exe_type_table^ = (^[]^runtime.Type_Info)(merged.type_table_new)^
 	}
 	fire_hooks(post_hooks, changed)
-	resume_all(handles)
+	resume_all()
 	return true
 }
 
-// True when `pc` is in the jmp of a site that the commit writes
-in_unwritten_site :: proc(pc: uintptr, unwritten: []rawptr) -> bool {
-	for key in unwritten {
-		site := uintptr(sites[key].site)
+in_unwritten_site :: proc(pc: uintptr, unwritten: []^Redirect_Site) -> bool {
+	for redirect_site in unwritten {
+		site := uintptr(redirect_site.site)
 		if pc >= site && pc < site + REDIRECT_SIZE {
 			return true
 		}

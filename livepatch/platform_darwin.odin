@@ -143,8 +143,8 @@ make_exe_writable :: proc() -> Error {
 	return nil
 }
 
-// Replaces the pages with a copy that has the jumps of the sites `keys`. One remap: all or nothing.
-replace_code :: proc(start, size: uintptr, keys: []rawptr) -> bool {
+// Replaces the pages with a copy that has the jumps of `redirect_sites`. One remap: all or nothing.
+replace_code :: proc(start, size: uintptr, redirect_sites: []^Redirect_Site) -> bool {
 	code := posix.mmap(nil, uint(size), PROT_RW, {.PRIVATE, .ANONYMOUS})
 	if code == posix.MAP_FAILED {
 		code_error = errno_error()
@@ -152,9 +152,8 @@ replace_code :: proc(start, size: uintptr, keys: []rawptr) -> bool {
 	}
 	defer posix.munmap(code, uint(size))
 	runtime.mem_copy_non_overlapping(code, rawptr(start), int(size))
-	for key in keys {
-		redirect_site := sites[key]
-		(^u32)(uintptr(code) + uintptr(redirect_site.site) - start)^ = site_word(redirect_site)
+	for redirect_site in redirect_sites {
+		(^u32)(uintptr(code) + uintptr(redirect_site.site) - start)^ = site_word(redirect_site^)
 	}
 	if posix.mprotect(code, uint(size), PROT_RX) != .OK {
 		code_error = errno_error()
@@ -217,33 +216,27 @@ errno_error :: proc() -> os.Error {
 
 MAX_STOPPED :: 1024
 
-stopped: struct {
-	threads: [MAX_STOPPED]darwin.thread_act_t,
-	count:   int,
-}
+// Fixed capacity: a stopped thread can hold the heap lock, so the pause must not allocate
+stopped: [dynamic; MAX_STOPPED]darwin.thread_act_t
 
-// The threads are in `stopped`
-Suspended_Threads :: struct {}
-
-suspend_others :: proc() -> (handles: Suspended_Threads, ok: bool) {
+suspend_others :: proc() -> bool {
 	task := darwin.mach_task_self()
 	self := pthread_mach_thread_np(posix.pthread_self())
-	stopped.count = 0
+	clear(&stopped)
 	for {
 		list: darwin.thread_list_t
 		count: u32
 		if darwin.task_threads(task, &list, &count) != .Success {
-			return {}, false
+			return false
 		}
 		added, fits := false, true
 		for thread in list[:count] {
 			kept := false
-			if thread != self && !slice.contains(stopped.threads[:stopped.count], thread) {
-				if stopped.count == MAX_STOPPED {
+			if thread != self && !slice.contains(stopped[:], thread) {
+				if len(stopped) == MAX_STOPPED {
 					fits = false
 				} else if thread_suspend(thread) == 0 {
-					stopped.threads[stopped.count] = thread
-					stopped.count += 1
+					append(&stopped, thread)
 					kept, added = true, true
 				}
 			}
@@ -253,15 +246,15 @@ suspend_others :: proc() -> (handles: Suspended_Threads, ok: bool) {
 		}
 		vm_deallocate(task, uintptr(rawptr(list)), uint(count) * size_of(u32))
 		if !fits {
-			return {}, false
+			return false
 		}
 		if !added {
-			return {}, true
+			return true
 		}
 	}
 }
 
-ip_conflicts :: proc(handles: Suspended_Threads, unwritten: []rawptr) -> bool {
+ip_conflicts :: proc(unwritten: []^Redirect_Site) -> bool {
 	return false
 }
 
@@ -269,13 +262,13 @@ unpaused_threads :: proc() -> int {
 	return 0
 }
 
-resume_all :: proc(handles: Suspended_Threads) {
+resume_all :: proc() {
 	task := darwin.mach_task_self()
-	for thread in stopped.threads[:stopped.count] {
+	for thread in stopped[:] {
 		thread_resume(thread)
 		darwin.mach_port_deallocate(task, u32(thread))
 	}
-	stopped.count = 0
+	clear(&stopped)
 }
 
 debugger_attached :: proc() -> bool {

@@ -5,7 +5,6 @@ import pe "core:debug/pe"
 import "core:fmt"
 import "core:mem"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:path/filepath"
 @(require) import "core:time"
@@ -69,7 +68,6 @@ exe_image_size :: proc "contextless" () -> uintptr {
 	return uintptr(pe_headers(rawptr(exe_base())).OptionalHeader.SizeOfImage)
 }
 
-// Makes the exe code and the type_table header writable
 make_exe_writable :: proc() -> Error {
 	base := exe_base()
 	old_protect: win.DWORD
@@ -98,7 +96,6 @@ page_alloc_at :: proc(address: uintptr, size: int, commit: bool) -> rawptr {
 	return win.VirtualAlloc(rawptr(address), win.SIZE_T(size), alloc_type, protect)
 }
 
-// Why the last allocation failed
 last_alloc_error :: proc() -> os.Error {
 	return os.Platform_Error(win.GetLastError())
 }
@@ -146,27 +143,37 @@ flush_icache :: proc "contextless" (address: rawptr, size: int) {
 	FlushInstructionCache(win.GetCurrentProcess(), address, win.SIZE_T(size))
 }
 
-Suspended_Threads :: [dynamic]win.HANDLE
+MAX_STOPPED :: 1024
 
-// suspend other threads so we can patch
-suspend_others :: proc() -> (handles: Suspended_Threads, ok: bool) {
-	ids := make([dynamic]win.DWORD, context.temp_allocator)
-	scan_threads(&handles, &ids, grow = true)
-	reserve(&handles, 2 * len(handles) + 64)
-	reserve(&ids, cap(handles))
-	for thread in handles {
-		win.SuspendThread(thread)
-	}
+Stopped_Thread :: struct {
+	handle: win.HANDLE,
+	id:     win.DWORD,
+}
+
+// Fixed capacity: a stopped thread can hold the heap lock, so the pause must not allocate
+stopped: [dynamic; MAX_STOPPED]Stopped_Thread
+
+suspend_others :: proc() -> bool {
+	clear(&stopped)
 	for {
-		found := scan_threads(&handles, &ids, grow = false) or_return
-		if !found {
-			return handles, true
+		added := suspend_new_threads() or_return
+		if !added {
+			return true
 		}
 	}
 }
 
-scan_threads :: proc(handles: ^[dynamic]win.HANDLE, ids: ^[dynamic]win.DWORD, grow: bool) -> (found, fits: bool) {
+suspend_new_threads :: proc() -> (added, fits: bool) {
 	ACCESS :: win.THREAD_SUSPEND_RESUME | win.THREAD_GET_CONTEXT | win.THREAD_QUERY_LIMITED_INFORMATION
+
+	is_stopped :: proc(id: win.DWORD) -> bool {
+		for thread in stopped[:] {
+			if thread.id == id {
+				return true
+			}
+		}
+		return false
+	}
 
 	self_id := win.GetCurrentThreadId()
 	fits = true
@@ -179,19 +186,16 @@ scan_threads :: proc(handles: ^[dynamic]win.HANDLE, ids: ^[dynamic]win.DWORD, gr
 		}
 		current, kept = next, false
 		thread_id := GetThreadId(current)
-		if thread_id == self_id || slice.contains(ids[:], thread_id) {
+		if thread_id == self_id || is_stopped(thread_id) {
 			continue
 		}
-		if !grow && len(handles) == cap(handles) {
+		if len(stopped) == MAX_STOPPED {
 			fits = false
 			continue
 		}
-		if !grow {
-			win.SuspendThread(current)
-		}
-		append(handles, current)
-		append(ids, thread_id)
-		kept, found = true, true
+		win.SuspendThread(current)
+		append(&stopped, Stopped_Thread{current, thread_id})
+		kept, added = true, true
 	}
 	if current != nil && !kept {
 		win.CloseHandle(current)
@@ -199,14 +203,14 @@ scan_threads :: proc(handles: ^[dynamic]win.HANDLE, ids: ^[dynamic]win.DWORD, gr
 	return
 }
 
-ip_conflicts :: proc(handles: Suspended_Threads, unwritten: []rawptr) -> bool {
-	for thread in handles {
+ip_conflicts :: proc(unwritten: []^Redirect_Site) -> bool {
+	for thread in stopped[:] {
 		thread_context: win.CONTEXT
 		thread_context.ContextFlags = CONTEXT_CONTROL
-		if !win.GetThreadContext(thread, &thread_context) {
+		if !win.GetThreadContext(thread.handle, &thread_context) {
 			// A thread that exited stays in the list while a handle to it is open. It runs no code.
 			exit_code: win.DWORD
-			if win.GetExitCodeThread(thread, &exit_code) && exit_code != STILL_ACTIVE {
+			if win.GetExitCodeThread(thread.handle, &exit_code) && exit_code != STILL_ACTIVE {
 				continue
 			}
 			return true // an unknown RIP can be in a site
@@ -222,12 +226,12 @@ unpaused_threads :: proc() -> int {
 	return 0
 }
 
-resume_all :: proc(handles: Suspended_Threads) {
-	#reverse for thread in handles {
-		win.ResumeThread(thread)
-		win.CloseHandle(thread)
+resume_all :: proc() {
+	#reverse for thread in stopped[:] {
+		win.ResumeThread(thread.handle)
+		win.CloseHandle(thread.handle)
 	}
-	delete(handles)
+	clear(&stopped)
 }
 
 debugger_attached :: proc() -> bool {
@@ -298,7 +302,6 @@ when LIVEPATCH {
 	@(private = "file")
 	toast: win.NOTIFYICONDATAW
 
-	// Shows a toast
 	show_toast :: proc(total: time.Duration) {
 		when LIVEPATCH_TOAST {
 

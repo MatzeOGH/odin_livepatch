@@ -253,9 +253,6 @@ stop: struct {
 	installed: bool,
 }
 
-// The stopped threads are in `stop`
-Suspended_Threads :: struct {}
-
 stop_handler :: proc "c" (signal: posix.Signal, info: ^posix.siginfo_t, ucontext: rawptr) {
 	generation := sync.atomic_load(&stop.gen)
 	if i32(u32(sync.atomic_load(&stop.released)) - generation) >= 0 {
@@ -302,7 +299,7 @@ install_stop_handler :: proc() -> bool {
 	return true
 }
 
-suspend_others :: proc() -> (handles: Suspended_Threads, ok: bool) {
+suspend_others :: proc() -> bool {
 	install_stop_handler() or_return
 	generation := stop.gen + 1
 	sync.atomic_store(&stop.count, 0)
@@ -314,11 +311,11 @@ suspend_others :: proc() -> (handles: Suspended_Threads, ok: bool) {
 	for {
 		added, fits := signal_new_threads(pid, self_tid, generation)
 		if !fits {
-			return handles, false
+			return false
 		}
 		wait_for_acks(pid, generation) or_return
 		if !added {
-			return handles, true
+			return true
 		}
 	}
 }
@@ -425,7 +422,7 @@ blocks_stop_signal :: proc(thread_id: i32) -> bool {
 	return parsed && blocked_mask & (1 << uint(LIVEPATCH_SIGNAL - 1)) != 0
 }
 
-ip_conflicts :: proc(handles: Suspended_Threads, unwritten: []rawptr) -> bool {
+ip_conflicts :: proc(unwritten: []^Redirect_Site) -> bool {
 	for &entry in stop.entries[:stop.count] {
 		if sync.atomic_load(&entry.tid) != 0 && !entry.unpaused && in_unwritten_site(entry.pc, unwritten) {
 			return true
@@ -443,7 +440,7 @@ unpaused_threads :: proc() -> (count: int) {
 	return
 }
 
-resume_all :: proc(handles: Suspended_Threads) {
+resume_all :: proc() {
 	sync.atomic_store(&stop.released, sync.Futex(stop.gen))
 	sync.futex_broadcast(&stop.released)
 }
