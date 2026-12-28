@@ -98,6 +98,35 @@ Near_References :: struct {
 }
 
 startup_initialized_global :: proc(objects: []Loaded_Object, merged: ^Merged) -> string {
+	if len(merged.new_globals) == 0 {
+		return ""
+	}
+	for object in objects {
+		view := object.view
+		for init_symbol in view.symbols {
+			section := macho_symbol_section(view, init_symbol)
+			if section == nil || !is_global_init_proc(macho_symbol_name(view, init_symbol)) {
+				continue
+			}
+			// Mach-O symbols have no size: the procedure ends at the next symbol of its section
+			start, end := init_symbol.n_value, section.addr + section.size
+			for symbol in view.symbols {
+				if symbol.n_sect == init_symbol.n_sect && macho_symbol_section(view, symbol) != nil && symbol.n_value > start {
+					end = min(end, symbol.n_value)
+				}
+			}
+			relocations := macho_section_relocations(object.data, section) or_continue
+			for relocation in relocations {
+				site := section.addr + u64(relocation.address)
+				if !relocation.is_extern || site < start || site >= end || int(relocation.symbolnum) >= len(view.symbols) {
+					continue
+				}
+				if name := macho_symbol_name(view, view.symbols[relocation.symbolnum]); name in merged.new_globals {
+					return name
+				}
+			}
+		}
+	}
 	return ""
 }
 
