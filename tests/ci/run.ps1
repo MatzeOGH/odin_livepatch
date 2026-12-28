@@ -32,7 +32,8 @@ foreach ($opt in $opts) {
     foreach ($t in $Tests) {
         $d = Join-Path $PSScriptRoot $t
         if (-not (Test-Path (Join-Path $d $script_name))) { continue }
-        if ($IsMacOS -and (Test-Path (Join-Path $d 'linux_only'))) { continue } # build.sh is also the macOS script
+        # Linux and macOS share build.sh
+        if (Test-Path (Join-Path $d $(if ($IsMacOS) { 'linux_only' } else { 'macos_only' }))) { continue }
         Write-Host "=== $t -o:$opt"
         $problems = @()
         clean $d
