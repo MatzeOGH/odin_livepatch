@@ -173,25 +173,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install the patch linker (and at -o:none the debuggers)
-        run: sudo apt-get update && sudo apt-get install -y lld ${{ matrix.opt == 'none' && 'gdb lldb' || '' }}
+      - name: Install the patch linker (and the debuggers, not at -o:minimal)
+        run: sudo apt-get update && sudo apt-get install -y lld ${{ matrix.opt != 'minimal' && 'gdb lldb' || '' }}
 
       - uses: ./.github/actions/setup-odin
 
       - name: Show the toolchain
         run: |
           ld.lld --version
-          if [ "$OPT" = none ]; then gdb --version | head -n 1; lldb --version | head -n 1; fi
+          if [ "$OPT" != minimal ]; then gdb --version | head -n 1; lldb --version | head -n 1; fi
 
       - name: Tests
         shell: pwsh
         run: tests/ci/run.ps1
 
       # !cancelled(): the debugger results also show when the tests above fail
+      # -o:speed: one test. It finds out if the debugger learns of a patch in an optimized exe.
       - name: Debugger tests (gdb, lldb)
-        if: matrix.opt == 'none' && !cancelled()
+        if: matrix.opt != 'minimal' && !cancelled()
         shell: pwsh
-        run: tests/ci/run_debugger.ps1
+        run: tests/ci/run_debugger.ps1 ${{ matrix.opt == 'speed' && 'debugger_breakpoints' || '' }}
 
   macos-arm:
     # Port in progress: change_proc must pass, the other tests only show their status.
@@ -261,13 +262,14 @@ jobs:
           TEST_TIMEOUT: 60
         run: tests/ci/run.ps1
 
+      # -o:speed: one test, as on Linux.
       - name: Debugger tests (lldb, status only)
-        if: matrix.opt == 'none' && !cancelled()
+        if: matrix.opt != 'minimal' && !cancelled()
         continue-on-error: true
         shell: pwsh
         run: |
           sudo DevToolsSecurity -enable
-          tests/ci/run_debugger.ps1
+          tests/ci/run_debugger.ps1 ${{ matrix.opt == 'speed' && 'debugger_breakpoints' || '' }}
 
       - name: Upload the patch output on failure
         if: failure()

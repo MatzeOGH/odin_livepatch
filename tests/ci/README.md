@@ -100,4 +100,4 @@ The workflow uses the latest release of Odin, not Odin master.
 | `Linux x64` | `ubuntu-latest`, with `lld`, `gdb` and `lldb` from apt | the three `-o:` levels, each as a PIE and with `-reloc-mode:static` |
 | `macOS ARM` | `macos-15`, with `llvm@20` and `lld` from Homebrew | the three `-o:` levels |
 
-Each job runs the tests. The `-o:none` jobs then run the debugger tests as a separate step, also when the tests failed. The output of each step has the full debugger log. Each job writes a table of the results to its summary.
+Each job runs the tests. The `-o:none` jobs then run the debugger tests as a separate step, also when the tests failed. On Linux and macOS, the `-o:speed` jobs run only `debugger_breakpoints` in that step. The output of each step has the full debugger log. Each job writes a table of the results to its summary.
