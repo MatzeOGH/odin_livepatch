@@ -44,7 +44,8 @@ expect() {
 	found=$(grep -Ec -- "$2" lldb.log)
 	if [ "$found" -ge "${3:-1}" ]; then echo "  OK    $1"; else echo "  FAIL  $1 (found $found of ${3:-1})"; failed=1; fi
 }
-expect 'v1: step-in: arrived in target'          "frame #0: .*main::target.* at main.odin:$INTO"
+# After the prologue: the proc line or the next line
+expect 'v1: step-in: arrived in target'          "frame #0: .*main::target.* at main.odin:($INTO|$((INTO + 1))):"
 expect 'v1: the body of v1'                      ' body_version = 1$'
 expect 'v1: step-out returns 21'                 'Return value: .* = 21$'
 echo   '  KNOWN v2, v3: step into the patch (no debugger steps through the redirect stub)'
