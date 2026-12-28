@@ -21,6 +21,26 @@ function build($d) {
     if ($IsWindows) { & "$d\build.bat" } else { & sh "$d/build.sh" }
 }
 
+# Prints the macOS crash report of process $id. The system writes it a moment after the crash.
+function show_crash($id) {
+    $dir = Join-Path $HOME 'Library/Logs/DiagnosticReports'
+    for ($try = 0; $try -lt 20; $try++) {
+        foreach ($file in Get-ChildItem $dir -Filter 'app*.ips' -ErrorAction Ignore | Sort-Object LastWriteTime -Descending | Select-Object -First 5) {
+            # Line 1 is a header
+            try { $report = (Get-Content $file | Select-Object -Skip 1) -join "`n" | ConvertFrom-Json } catch { continue }
+            if ($report.pid -ne $id) { continue }
+            Write-Host "Crash report $($file.Name): $($report.exception.type) $($report.exception.signal) $($report.exception.subtype) $($report.termination.indicator)"
+            foreach ($frame in $report.threads[$report.faultingThread].frames | Select-Object -First 20) {
+                $image = $report.usedImages[$frame.imageIndex]
+                Write-Host ('  0x{0:x} {1} {2}' -f ([uint64]$image.base + [uint64]$frame.imageOffset), $image.name, $frame.symbol)
+            }
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Host "No crash report for process $id in $dir"
+}
+
 $opts = if ($env:OPT) { @($env:OPT) } else { @('none', 'minimal', 'speed') }
 # The level of the LIVEPATCH=false build. In CI, only the -o:none jobs do it.
 $off_opt = if ($opts -contains 'none') { 'none' } else { $opts[0] }
@@ -48,10 +68,15 @@ foreach ($opt in $opts) {
                 $process = Start-Process $app -PassThru -NoNewWindow -RedirectStandardOutput $log
                 $null = $process.Handle # else ExitCode is empty on Windows
                 $timed_out = -not $process.WaitForExit([int]$env:TEST_TIMEOUT * 1000)
-                if ($timed_out) { $process.Kill($true); $process.WaitForExit() }
+                if ($timed_out) {
+                    if ($IsMacOS) { & /usr/bin/sample $process.Id 1 -mayDie 2>&1 | Select-Object -First 80 | Out-Host }
+                    $process.Kill($true)
+                    $process.WaitForExit()
+                }
                 $output = @(Get-Content $log)
                 $output | Out-Host
                 $exit_code = $process.ExitCode
+                if ($IsMacOS -and -not $timed_out -and $exit_code -ge 128) { show_crash $process.Id } # 128 + signal
             } else {
                 # Tee: the output goes to the log, and the failed checks to the summary
                 & $app | Tee-Object -Variable output | Out-Host

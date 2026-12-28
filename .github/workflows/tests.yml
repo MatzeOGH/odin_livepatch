@@ -269,5 +269,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: livepatch-macos-arm-${{ matrix.opt }}
-          path: tests/ci/*/livepatch*/
+          path: |
+            tests/ci/*/livepatch*/
+            ~/Library/Logs/DiagnosticReports/*.ips
           if-no-files-found: ignore
