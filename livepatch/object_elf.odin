@@ -6,8 +6,6 @@ import "core:mem"
 import "core:slice"
 import "core:strings"
 
-OBJECT_EXT :: ".o"
-
 Loaded_Object :: struct {
 	path: string,
 	data: []byte,

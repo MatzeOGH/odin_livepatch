@@ -6,13 +6,23 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
+is_object_file :: proc(name: string) -> bool {
+	when ODIN_OS == .Linux {
+		// current Odin compiler emits ELF objects with a .obj suffix
+		return strings.has_suffix(name, ".obj") ||
+		       strings.has_suffix(name, ".o")
+	} else {
+		return strings.has_suffix(name, ".obj")
+	}
+}
+
 remove_objects :: proc(dir: string) {
 	entries, dir_err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if dir_err != nil {
 		return
 	}
 	for entry in entries {
-		if entry.type != .Directory && strings.has_suffix(entry.name, OBJECT_EXT) {
+		if entry.type != .Directory && is_object_file(entry.name) {
 			_ = os.remove(entry.fullpath)
 		}
 	}
@@ -26,7 +36,7 @@ read_all :: proc(dir: string) -> (objs: []Loaded_Object, ok: bool) {
 
 	loaded := make([dynamic]Loaded_Object, context.temp_allocator)
 	for entry in entries {
-		if entry.type == .Directory || !strings.has_suffix(entry.name, OBJECT_EXT) {
+		if entry.type == .Directory || !is_object_file(entry.name) {
 			continue
 		}
 		path := entry.fullpath
