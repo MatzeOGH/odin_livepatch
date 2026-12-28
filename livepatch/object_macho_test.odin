@@ -49,3 +49,53 @@ test_macho_object :: proc(t: ^testing.T) {
 	testing.expect(t, object_max_image_size(object) > 0, "the object needs room in the image")
 }
 
+// A __DATA,__data section at address 0x100 with the given symbols, and a live address for `kept` names
+@(private = "file")
+test_rewrite :: proc(symbols: []Nlist_64, names: string, merged: ^Merged, object: ^Loaded_Object, section: ^Section_64) -> Macho_Rewrite {
+	copy(section.sectname[:], "__data")
+	copy(section.segname[:], "__DATA")
+	section.addr, section.size = 0x100, 0x100
+	object.view.sections = make([dynamic]^Section_64, context.temp_allocator)
+	append(&object.view.sections, section)
+	object.view.symbols = symbols
+	object.view.string_table = transmute([]u8)names
+	object.fixups = make([dynamic]Fixup, context.temp_allocator)
+	merged.defs = make(map[string]rawptr, context.temp_allocator)
+	return make_macho_rewrite(object, merged)
+}
+
+@(test)
+test_macho_outside_address :: proc(t: ^testing.T) {
+	// ltmp1 marks the start of the section, where _a is. l_x is private data between _a and _b.
+	names := "\x00ltmp1\x00_a\x00l_x\x00_b\x00"
+	symbols := []Nlist_64{
+		{n_strx = 1,  n_type = N_SECT, n_sect = 1, n_value = 0x100},
+		{n_strx = 7,  n_type = N_SECT, n_sect = 1, n_value = 0x100},
+		{n_strx = 10, n_type = N_SECT, n_sect = 1, n_value = 0x120},
+		{n_strx = 14, n_type = N_SECT, n_sect = 1, n_value = 0x140},
+	}
+	object: Loaded_Object
+	merged: Merged
+	section: Section_64
+	rewrite := test_rewrite(symbols, names, &merged, &object, &section)
+	merged.defs["a"] = rawptr(uintptr(0x5000))
+	merged.defs["b"] = rawptr(uintptr(0x9000))
+
+	Case :: struct {symbol: u32, addend: i64, want: uintptr, found: bool}
+	cases := []Case{
+		{1, 0, 0x5000, true},     // _a
+		{1, 8, 0x5008, true},     // in _a
+		{0, 0, 0x5000, true},     // ltmp1, where _a is
+		{0, 8, 0x5008, true},     // in _a, from ltmp1
+		{0, 0x48, 0x9008, true},  // in _b, from ltmp1
+		{3, -8, 0x8FF8, true},    // before _b, as in b[i - 1]: from _b, not from l_x
+		{1, 0x40, 0x5040, true},  // after _a, as an end pointer: from _a, not from _b
+		{2, 0, 0, false},         // l_x: the patch has its own copy
+		{0, 0x20, 0, false},      // l_x, from ltmp1
+	}
+	for c in cases {
+		relocation := Relocation_Info{symbolnum = c.symbol, is_extern = true, type = ARM64_RELOC_PAGE21}
+		address, _, found := outside_address(&rewrite, relocation, c.addend)
+		testing.expectf(t, found == c.found && address == c.want, "symbol %d + %d: got %x %v, want %x %v", c.symbol, c.addend, address, found, c.want, c.found)
+	}
+}

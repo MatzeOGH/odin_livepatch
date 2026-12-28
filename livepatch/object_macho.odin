@@ -185,11 +185,9 @@ Section_Symbol :: struct {
 	index: int,
 }
 
-retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (out: []byte, failed: string) {
-	data := object.data
+make_macho_rewrite :: proc(object: ^Loaded_Object, merged: ^Merged) -> (rewrite: Macho_Rewrite) {
 	view := object.view
-	object.fixups = make([dynamic]Fixup, context.temp_allocator)
-	rewrite := Macho_Rewrite{
+	rewrite = Macho_Rewrite{
 		object             = object,
 		merged             = merged,
 		markers            = make([dynamic]Nlist_64, context.temp_allocator),
@@ -208,6 +206,14 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 	for &list in rewrite.symbols_by_section {
 		slice.stable_sort_by(list[:], proc(a, b: Section_Symbol) -> bool { return a.value < b.value })
 	}
+	return
+}
+
+retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (out: []byte, failed: string) {
+	data := object.data
+	view := object.view
+	object.fixups = make([dynamic]Fixup, context.temp_allocator)
+	rewrite := make_macho_rewrite(object, merged)
 
 	for section, section_index in view.sections {
 		if section.nreloc == 0 || keeps_relocations(section) {
@@ -356,7 +362,7 @@ outside_address :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, ad
 			return
 		}
 
-		holding := holding_symbol(rewrite, section - 1, addend, -1) or_return
+		holding := holding_symbol(rewrite, section - 1, addend) or_return
 		name = macho_symbol_name(view, view.symbols[holding])
 		live := rewrite.merged.defs[name] or_return
 		return uintptr(i64(uintptr(live)) + addend - i64(view.symbols[holding].n_value)), name, true
@@ -391,9 +397,13 @@ outside_address :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, ad
 		return
 	}
 
-	// LLVM reaches data without a name through the symbol before it
+	// A name tells the variable, also when the address is outside it, as for b[i - 1] or an end
+	// pointer. A temporary such as ltmp1 only tells a place: the symbol there tells the variable.
 	target := i64(symbol.n_value) + addend
-	holding := holding_symbol(rewrite, int(symbol.n_sect) - 1, target, symbol_index) or_return
+	holding := symbol_index
+	if macho_is_temporary(macho_raw_name(view, symbol)) {
+		holding = holding_symbol(rewrite, int(symbol.n_sect) - 1, target) or_return
+	}
 
 	if macho_is_code(section) && i64(view.symbols[holding].n_value) != target {
 		return // into a procedure: the copy of the exe has another layout
@@ -413,7 +423,9 @@ symbols_upto :: proc(rewrite: ^Macho_Rewrite, section_index: int, address: u64) 
 	return list[:end]
 }
 
-holding_symbol :: proc(rewrite: ^Macho_Rewrite, section_index: int, target: i64, prefer: int) -> (symbol_index: int, ok: bool) {
+// The symbol with a name at the nearest address up to `target`. Not ok when only temporaries are
+// there: that is private data, and the patch uses its own copy.
+holding_symbol :: proc(rewrite: ^Macho_Rewrite, section_index: int, target: i64) -> (symbol_index: int, ok: bool) {
 	view := rewrite.object.view
 
 	if target < 0 {
@@ -421,29 +433,15 @@ holding_symbol :: proc(rewrite: ^Macho_Rewrite, section_index: int, target: i64,
 	}
 
 	below := symbols_upto(rewrite, section_index, u64(target))
-	if len(below) == 0 {
-		return
-	}
-
-	// Of the symbols at the nearest address, the preferred one, else the first one with a name
-	first := len(below) - 1
-
-	for first > 0 && below[first - 1].value == below[first].value {
-		first -= 1
-	}
-	best := below[first].index
-
-	for entry in below[first + 1:] {
-		if entry.index == prefer || (best != prefer && macho_is_temporary(macho_raw_name(view, view.symbols[best]))) {
-			best = entry.index
+	#reverse for entry in below {
+		if entry.value != below[len(below) - 1].value {
+			break
+		}
+		if !macho_is_temporary(macho_raw_name(view, view.symbols[entry.index])) {
+			symbol_index, ok = entry.index, true // the first one in the symbol table wins
 		}
 	}
-
-	if macho_is_temporary(macho_raw_name(view, view.symbols[best])) {
-		return
-	}
-
-	return best, true
+	return
 }
 
 add_fixup :: proc(rewrite: ^Macho_Rewrite, section_index: int, site: u64, fixup: Fixup) -> (failed: string) {
