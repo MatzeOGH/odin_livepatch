@@ -6,6 +6,22 @@ import "core:mem"
 import "core:slice"
 import "core:strings"
 
+// One for each symbol index of an object
+Symbol_Binding :: struct {
+	live:       uintptr,    // 0 when the symbol stays in the patch
+	alias:      Maybe(u32), // symbol index of its `lp$N`. It can be index 0: kept data becomes its own alias.
+	call_alias: u32,        // symbol index of its `lp$cN`, 0 until a call needs it
+	debug_cell: u32,        // symbol index of its `lp$r<name>`, 0 until a debug record needs it
+	call_name:  string,     // link name of a symbol that can get an `lp$cN`
+}
+
+Coff_Rewrite :: struct {
+	object:            ^Loaded_Object,
+	added_symbols:     [dynamic]Coff_Symbol,
+	added_strings:     [dynamic]u8,
+	string_table_size: int, // of the object, before the added strings
+}
+
 retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (out: []byte, failed: string) {
 	data := object.data
 	view := object.view
@@ -18,24 +34,12 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 		return nil, "<string table not at end of object>"
 	}
 
-	live := make(map[int]uintptr, context.temp_allocator)
-	retarget := make(map[int]u32, context.temp_allocator) // symbol index -> index of its `lp$N`
-	callable := make(map[int]string, context.temp_allocator) // symbol index -> link name, for a symbol that can get an `lp$cN`
-	call_retarget := make(map[int]u32, context.temp_allocator) // symbol index -> index of its `lp$cN`
-	added_symbols := make([dynamic]Coff_Symbol, context.temp_allocator)
-	added_strings := make([dynamic]u8, context.temp_allocator)
-	set_long_name :: proc(symbol: ^Coff_Symbol, name: string, added_strings: ^[dynamic]u8, string_table_size: int) {
-		symbol.name = {}
-		(^u32le)(&symbol.name[4])^ = u32le(string_table_size + len(added_strings))
-		append(added_strings, name)
-		append(added_strings, 0)
-	}
-
-	add_external :: proc(name: string, view: Coff_View, added_symbols: ^[dynamic]Coff_Symbol, added_strings: ^[dynamic]u8, string_table_size: int) -> u32 {
-		symbol := Coff_Symbol{storage_class = .EXTERNAL}
-		set_long_name(&symbol, name, added_strings, string_table_size)
-		append(added_symbols, symbol)
-		return u32(view.symbol_count + len(added_symbols) - 1)
+	bindings := make([]Symbol_Binding, view.symbol_count, context.temp_allocator)
+	rewrite := Coff_Rewrite{
+		object            = object,
+		added_symbols     = make([dynamic]Coff_Symbol, context.temp_allocator),
+		added_strings     = make([dynamic]u8, context.temp_allocator),
+		string_table_size = string_table_size,
 	}
 
 	cursor := 0
@@ -46,7 +50,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 
 		if section_number == pe.IMAGE_SYM_UNDEFINED {
 			if external_address, found := merged.externals[name]; found {
-				live[symbol_index] = uintptr(external_address)
+				bindings[symbol_index].live = uintptr(external_address)
 			}
 		}
 
@@ -62,9 +66,8 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 			}
 			if section.characteristics & (.MEM_EXECUTE | .LNK_COMDAT) == {} {
 				// Data: the definition becomes the undefined `lp$N`.
-				live[symbol_index] = uintptr(address)
-				retarget[symbol_index] = u32(symbol_index)
-				set_long_name(symbol, alias_in(&merged.aliases, "lp$", name), &added_strings, string_table_size)
+				bindings[symbol_index] = {live = uintptr(address), alias = u32(symbol_index)}
+				set_long_name(&rewrite, symbol, alias_in(&merged.aliases, "lp$", name))
 				symbol.section_number = pe.IMAGE_SYM_UNDEFINED
 				symbol.value = 0
 				symbol.storage_class = .EXTERNAL
@@ -72,14 +75,12 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 			}
 		}
 
-		live[symbol_index] = uintptr(address)
-		retarget[symbol_index] = add_external(alias_in(&merged.aliases, "lp$", name), view, &added_symbols, &added_strings, string_table_size)
-		callable[symbol_index] = name
+		alias := add_external(&rewrite, alias_in(&merged.aliases, "lp$", name))
+		bindings[symbol_index] = {live = uintptr(address), alias = alias, call_name = name}
 	}
 
 	// Debug records of kept data point at the live storage (see Debug_Types)
 	types := Debug_Types{refs = make(map[u32]u32, context.temp_allocator), records = make([dynamic]u8, context.temp_allocator), section = -1}
-	cells := make(map[int]u32, context.temp_allocator) // symbol index -> index of its `lp$r<name>`
 
 	for section_index in 0 ..< view.section_count {
 		section := coff_section_header(data, view.section_headers_offset, section_index)
@@ -96,18 +97,17 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 		}
 		if coff_section_name(section) == ".debug$S" && types.section >= 0 {
 			relocations := coff_section_relocations(data, view.section_headers_offset, section_index)
-			for relocation_index in kept_data_records(data, section, relocations, live, &types) {
+			for relocation_index in kept_data_records(data, section, relocations, bindings, &types) {
 				symbol_index := int(relocations[relocation_index].symbol_table_index)
-				cell, found := cells[symbol_index]
-				if !found {
+				binding := &bindings[symbol_index]
+				if binding.debug_cell == 0 {
 					name := strings.concatenate({"lp$r", coff_symbol_name(coff_symbol_at(data, view.symbol_table_offset, symbol_index), data, view.string_table_offset)}, context.temp_allocator)
-					merged.debug_cells[name] = rawptr(live[symbol_index])
-					cell = add_external(name, view, &added_symbols, &added_strings, string_table_size)
-					cells[symbol_index] = cell
+					merged.debug_cells[name] = rawptr(binding.live)
+					binding.debug_cell = add_external(&rewrite, name)
 				}
 				// The SECREL of the offset and the SECTION of the section index
-				relocations[relocation_index].symbol_table_index = u32le(cell)
-				relocations[relocation_index + 1].symbol_table_index = u32le(cell)
+				relocations[relocation_index].symbol_table_index = u32le(binding.debug_cell)
+				relocations[relocation_index + 1].symbol_table_index = u32le(binding.debug_cell)
 			}
 		}
 
@@ -123,12 +123,13 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 			relocation := relocation
 			symbol_index := int(relocation.symbol_table_index)
 			site := raw_offset + int(relocation.virtual_address)
+			if symbol_index >= view.symbol_count {
+				return nil, "<relocation symbol out of range>"
+			}
+			binding := &bindings[symbol_index]
 
 			switch {
 			case relocation.type == .AMD64_SECREL:
-				if symbol_index >= view.symbol_count {
-					return nil, "<relocation symbol out of range>"
-				}
 				symbol := coff_symbol_at(data, view.symbol_table_offset, symbol_index)
 				name := coff_symbol_name(symbol, data, view.string_table_offset)
 				tls_target, found := exe_symbol_address(name, merged.keys)
@@ -141,22 +142,22 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 				continue // removed
 
 			case relocation.type == .AMD64_ADDR64:
-				if target, found := live[symbol_index]; found {
+				if binding.live != 0 {
 					if site + 8 > len(data) {
 						return nil, "<relocation out of bounds>"
 					}
-					(^u64)(raw_data(data[site:]))^ += u64(target)
+					(^u64)(raw_data(data[site:]))^ += u64(binding.live)
 					continue // removed
 				}
 
 			case relocation.type >= .AMD64_REL32 && relocation.type <= .AMD64_REL32_5:
 				is_call := relocation.type == .AMD64_REL32 && section.characteristics & .MEM_EXECUTE != {} && relocation.virtual_address > 0 && (data[site - 1] == 0xE8 || data[site - 1] == 0xE9)
-				if name, found := callable[symbol_index]; found && is_call {
-					if symbol_index not_in call_retarget {
-						call_retarget[symbol_index] = add_external(alias_in(&merged.call_aliases, "lp$c", name), view, &added_symbols, &added_strings, string_table_size)
+				if is_call && binding.call_name != "" {
+					if binding.call_alias == 0 {
+						binding.call_alias = add_external(&rewrite, alias_in(&merged.call_aliases, "lp$c", binding.call_name))
 					}
-					relocation.symbol_table_index = u32le(call_retarget[symbol_index])
-				} else if alias_index, aliased := retarget[symbol_index]; aliased {
+					relocation.symbol_table_index = u32le(binding.call_alias)
+				} else if alias_index, aliased := binding.alias.?; aliased {
 					relocation.symbol_table_index = u32le(alias_index)
 				}
 			}
@@ -169,8 +170,8 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 
 	// New symbols go before the string table, a grown .debug$T after it.
 	head := view.string_table_offset
-	tail := head + len(added_symbols) * pe.COFF_SYMBOL_SIZE
-	types_offset := mem.align_forward_int(tail + string_table_size + len(added_strings), 4)
+	tail := head + len(rewrite.added_symbols) * pe.COFF_SYMBOL_SIZE
+	types_offset := mem.align_forward_int(tail + string_table_size + len(rewrite.added_strings), 4)
 	old_types: []byte
 
 	if len(types.records) > 0 {
@@ -178,14 +179,14 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 		old_types = data[int(section.pointer_to_raw_data):][:int(section.size_of_raw_data)]
 	}
 
-	out = make([]byte, len(old_types) > 0 ? types_offset + len(old_types) + len(types.records) : tail + string_table_size + len(added_strings), context.temp_allocator)
+	out = make([]byte, len(old_types) > 0 ? types_offset + len(old_types) + len(types.records) : tail + string_table_size + len(rewrite.added_strings), context.temp_allocator)
 	copy(out, data[:head])
-	copy(out[head:], slice.to_bytes(added_symbols[:]))
+	copy(out[head:], slice.to_bytes(rewrite.added_symbols[:]))
 	copy(out[tail:], data[view.string_table_offset:])
-	copy(out[tail + string_table_size:], added_strings[:])
-	(^u32le)(raw_data(out[tail:]))^ = u32le(string_table_size + len(added_strings))
+	copy(out[tail + string_table_size:], rewrite.added_strings[:])
+	(^u32le)(raw_data(out[tail:]))^ = u32le(string_table_size + len(rewrite.added_strings))
 	file_header := (^pe.File_Header)(raw_data(out))
-	file_header.number_of_symbols = u32le(view.symbol_count + len(added_symbols))
+	file_header.number_of_symbols = u32le(view.symbol_count + len(rewrite.added_symbols))
 
 	if len(old_types) > 0 {
 		copy(out[types_offset:], old_types)
@@ -196,6 +197,20 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 	}
 
 	return out, ""
+}
+
+set_long_name :: proc(rewrite: ^Coff_Rewrite, symbol: ^Coff_Symbol, name: string) {
+	symbol.name = {}
+	(^u32le)(&symbol.name[4])^ = u32le(rewrite.string_table_size + len(rewrite.added_strings))
+	append(&rewrite.added_strings, name)
+	append(&rewrite.added_strings, 0)
+}
+
+add_external :: proc(rewrite: ^Coff_Rewrite, name: string) -> u32 {
+	symbol := Coff_Symbol{storage_class = .EXTERNAL}
+	set_long_name(rewrite, &symbol, name)
+	append(&rewrite.added_symbols, symbol)
+	return u32(rewrite.object.view.symbol_count + len(rewrite.added_symbols) - 1)
 }
 
 // A debug record of kept data becomes a reference through a cell `lp$r<name>` that holds the live address.
@@ -232,7 +247,7 @@ cv_type_count :: proc(data: []byte, section: ^pe.Section_Header32) -> (count: in
 }
 
 // Makes kept data records references and thread-local records S_SKIP. Returns the SECREL index of each data record.
-kept_data_records :: proc(data: []byte, section: ^pe.Section_Header32, relocations: []Coff_Reloc, live: map[int]uintptr, types: ^Debug_Types) -> []int {
+kept_data_records :: proc(data: []byte, section: ^pe.Section_Header32, relocations: []Coff_Reloc, bindings: []Symbol_Binding, types: ^Debug_Types) -> []int {
 	found := make([dynamic]int, context.temp_allocator)
 	start := int(section.pointer_to_raw_data)
 	end := start + int(section.size_of_raw_data)
@@ -255,7 +270,8 @@ kept_data_records :: proc(data: []byte, section: ^pe.Section_Header32, relocatio
 			kind^ = CV_S_SKIP
 			continue
 		}
-		if kind^ != CV_S_LDATA32 && kind^ != CV_S_GDATA32 || int(relocation.symbol_table_index) not_in live {
+		symbol_index := int(relocation.symbol_table_index)
+		if kind^ != CV_S_LDATA32 && kind^ != CV_S_GDATA32 || symbol_index >= len(bindings) || bindings[symbol_index].live == 0 {
 			continue
 		}
 		type_index := (^u32le)(raw_data(data[offset_at - 4:]))

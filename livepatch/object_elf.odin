@@ -164,7 +164,13 @@ Elf_Rewrite :: struct {
 	merged:        ^Merged,
 	added_symbols: [dynamic]Elf64_Sym,
 	added_strings: [dynamic]u8,
-	alias_index:   map[string]u32, // `lp$N`: its symbol index in this object
+}
+
+// One for each symbol index of an object
+Symbol_Binding :: struct {
+	bound:      bool, // the name is in Merged.defs
+	alias:      u32,  // symbol index of its `lp$N`, 0 until a reference needs it
+	call_alias: u32,  // symbol index of its `lp$cN`, 0 until a call needs it
 }
 
 Relocation_Class :: enum {
@@ -181,7 +187,12 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 		merged        = merged,
 		added_symbols = make([dynamic]Elf64_Sym, context.temp_allocator),
 		added_strings = make([dynamic]u8, context.temp_allocator),
-		alias_index   = make(map[string]u32, context.temp_allocator),
+	}
+
+	bindings := make([]Symbol_Binding, len(view.symbols), context.temp_allocator)
+	for symbol, symbol_index in view.symbols {
+		name := elf_symbol_name(view, symbol)
+		bindings[symbol_index].bound = name != "" && name in merged.defs
 	}
 
 	for relocation_section in view.sections {
@@ -228,14 +239,18 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 					}
 					continue
 				}
-				name := elf_symbol_name(view, symbol)
-				if name == "" || name not_in merged.defs {
+				binding := &bindings[symbol_index]
+				if !binding.bound {
 					continue
 				}
 				// A call or a tail jmp goes to the trampoline. A reference to the address stays on the exe entry.
 				is_call := in_code && relocation_type == R_X86_64_PLT32
-				alias := alias_in(&merged.call_aliases, "lp$c", name) if is_call else alias_in(&merged.aliases, "lp$", name)
-				relocation.info = Elf_Rela_Info{symbol = alias_symbol_index(&rewrite, alias), type = relocation_type}
+				alias_index := &binding.call_alias if is_call else &binding.alias
+				if alias_index^ == 0 {
+					name := elf_symbol_name(view, symbol)
+					alias_index^ = add_alias_symbol(&rewrite, alias_in(&merged.call_aliases, "lp$c", name) if is_call else alias_in(&merged.aliases, "lp$", name))
+				}
+				relocation.info = Elf_Rela_Info{symbol = alias_index^, type = relocation_type}
 			}
 		}
 	}
@@ -260,10 +275,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 	return out, ""
 }
 
-alias_symbol_index :: proc(rewrite: ^Elf_Rewrite, alias: string) -> u32 {
-	if index, found := rewrite.alias_index[alias]; found {
-		return index
-	}
+add_alias_symbol :: proc(rewrite: ^Elf_Rewrite, alias: string) -> u32 {
 	alias_symbol := Elf64_Sym{
 		name  = u32(len(rewrite.object.view.string_table) + len(rewrite.added_strings)),
 		info  = Elf_Symbol_Info{binding = STB_GLOBAL, type = STT_NOTYPE},
@@ -271,10 +283,8 @@ alias_symbol_index :: proc(rewrite: ^Elf_Rewrite, alias: string) -> u32 {
 	}
 	append(&rewrite.added_strings, alias)
 	append(&rewrite.added_strings, 0)
-	index := u32(len(rewrite.object.view.symbols) + len(rewrite.added_symbols))
 	append(&rewrite.added_symbols, alias_symbol)
-	rewrite.alias_index[alias] = index
-	return index
+	return u32(len(rewrite.object.view.symbols) + len(rewrite.added_symbols) - 1)
 }
 
 // Odin gives each thread-local a named symbol. A section symbol has no name, so it is not found.
