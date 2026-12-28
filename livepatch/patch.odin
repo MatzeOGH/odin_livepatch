@@ -10,7 +10,7 @@ MAX_ATTEMPTS :: 100
 
 code_error: os.Error // of the last failed write to the exe code
 
-// Returns false with no change if it finds no safe moment to write.
+// Returns false with no code change if the threads do not stop or a write fails.
 commit :: proc(merged: ^Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []Type_Change) -> (ok: bool) {
 	code_error = nil
 	unwritten := make([dynamic]rawptr, 0, len(merged.redirects), context.temp_allocator) // keys of sites
@@ -45,12 +45,19 @@ commit :: proc(merged: ^Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []
 	}
 	fire_hooks(pre_hooks, changed)
 
+	// Targets of new jumps, before write_sites
 	for redirect in merged.redirects {
-		write_trampoline_target(sites[redirect.from].trampoline, redirect.body)
+		if redirect_site := sites[redirect.from]; !redirect_site.written {
+			write_trampoline_target(redirect_site.trampoline, redirect.body)
+		}
 	}
 	if !write_sites(unwritten[:]) {
 		resume_all(handles)
 		return false
+	}
+	// Targets of existing jumps, after write_sites: it can fail
+	for redirect in merged.redirects {
+		write_trampoline_target(sites[redirect.from].trampoline, redirect.body)
 	}
 	for slot_target in merged.slot_targets {
 		write_trampoline_target(slot_target.from, slot_target.body)
