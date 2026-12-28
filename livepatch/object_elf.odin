@@ -75,6 +75,19 @@ next_object_symbol :: proc(object: Loaded_Object, cursor: ^int) -> (symbol: Obje
 	return symbol, true
 }
 
+// Compiler helpers such as `__$cleanup_runtime_done` do not bind: the patch uses its own copy.
+section_binds_to_exe :: proc(view: Elf_View, section_index: int, merged: ^Merged) -> bool {
+	if !section_holds_variables(view, view.sections[section_index]) {
+		return false
+	}
+	for symbol in view.symbols {
+		if index, defined := elf_symbol_section_index(view, symbol); defined && index == section_index && elf_symbol_name(view, symbol) in merged.defs {
+			return true
+		}
+	}
+	return false
+}
+
 section_holds_variables :: proc(view: Elf_View, section: Elf64_Shdr) -> bool {
 	if section.flags & SHF_WRITE == 0 || section.flags & SHF_EXECINSTR != 0 {
 		return false
@@ -210,7 +223,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 					// Odin gives each variable a named symbol. A reference through the section would
 					// bind to the copy in the patch, not to the exe variable.
 					section_index, defined := elf_symbol_section_index(view, symbol)
-					if allocated && defined && section_holds_variables(view, view.sections[section_index]) {
+					if allocated && defined && section_binds_to_exe(view, section_index, merged) {
 						return nil, elf_section_name(view, view.sections[section_index])
 					}
 					continue
