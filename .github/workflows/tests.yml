@@ -195,7 +195,6 @@ jobs:
         run: tests/ci/run_debugger.ps1 ${{ matrix.opt == 'speed' && 'debugger_breakpoints' || '' }}
 
   macos-arm:
-    # Port in progress: change_proc must pass, the other tests only show their status.
     name: macOS ARM -o:${{ matrix.opt }}
     needs: odin-macos-arm
     runs-on: macos-15
@@ -247,21 +246,15 @@ jobs:
           path: macho_test.log
           if-no-files-found: ignore
 
-      # Must pass. Add a test here when it passes in the status step below.
-      - name: Tests (must pass)
-        shell: pwsh
-        run: tests/ci/run.ps1 change_proc
-
-      # Status only: the summary table shows each test that works on macOS so far.
       # TEST_TIMEOUT: a hung test fails alone and the table is still written.
-      - name: All tests (status only)
-        if: '!cancelled()'
-        continue-on-error: true
+      - name: Tests
+        if: '!cancelled()' # also when the probes or the unit tests fail
         shell: pwsh
         env:
           TEST_TIMEOUT: 60
         run: tests/ci/run.ps1
 
+      # Status only: lldb cannot read an Odin @thread_local on macOS, so debugger_kept_values fails.
       # -o:speed: one test, as on Linux.
       - name: Debugger tests (lldb, status only)
         if: matrix.opt != 'minimal' && !cancelled()
