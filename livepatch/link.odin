@@ -81,7 +81,7 @@ sweep_module_dir :: proc(module_dir: string) {
 	}
 	for entry in entries {
 		if strings.has_prefix(entry.name, "lp_") {
-			os.remove(entry.fullpath)
+			os.remove_all(entry.fullpath) // a .dSYM is a directory
 		}
 	}
 }

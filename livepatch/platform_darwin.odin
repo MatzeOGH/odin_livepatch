@@ -5,10 +5,12 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sys/darwin"
 import "core:sys/posix"
+import "core:sys/unix"
 @(require) import "core:time"
 
 ODIN_EXE_NAME :: "odin"
@@ -277,7 +279,62 @@ resume_all :: proc(handles: Suspended_Threads) {
 }
 
 debugger_attached :: proc() -> bool {
-	return false
+	// kinfo_proc of this process: kp_proc.p_flag is at offset 32
+	CTL_KERN      :: 1
+	KERN_PROC     :: 14
+	KERN_PROC_PID :: 1
+	P_TRACED      :: 0x800
+	info: [648]u8
+	mib := [4]i32{CTL_KERN, KERN_PROC, KERN_PROC_PID, i32(posix.getpid())}
+	if !unix.sysctl(mib[:], &info) {
+		return true
+	}
+	return (^i32)(&info[32])^ & P_TRACED != 0
+}
+
+// The DWARF file of a .dSYM for the module. dsymutil reads the debug info from the objects,
+// which the next patch rebuilds, so it runs now.
+make_dsym :: proc(module_path, stem: string) -> (dwarf: []byte, ok: bool) {
+	tool := "/usr/bin/dsymutil" // the one of the Xcode command line tools
+	if !os.exists(tool) {
+		tool = on_path("dsymutil") or_return
+	}
+	bundle := strings.concatenate({stem, ".dSYM"}, context.temp_allocator)
+	state, _, _, exec_err := os.process_exec({command = {tool, module_path, "-o", bundle}}, context.temp_allocator)
+	if exec_err != nil || state.exit_code != 0 {
+		return
+	}
+	path := strings.concatenate({bundle, "/Contents/Resources/DWARF/", filepath.base(module_path)}, context.temp_allocator)
+	read_err: os.Error
+	dwarf, read_err = os.read_entire_file_from_path(path, context.allocator)
+	return dwarf, read_err == nil
+}
+
+// Changes the copy of a Mach-O file that lldb reads through the JIT interface:
+// - lldb places the segments of a JIT file in order, and keeps the address of a segment only
+//   while it is above the sum of the sizes before it. __PAGEZERO, as large as the module
+//   base, would move every later segment. Without a size, it moves nothing.
+// - lldb reads the sections of a file from memory at their load address. __TEXT and the data
+//   are in the process already. __LINKEDIT (the symbols) and __DWARF are only in this buffer,
+//   so their addresses change to where their bytes are in it.
+prepare_jit_symfile :: proc(data: []byte) {
+	view := parse_macho(data) or_else Macho_View{}
+	buffer := u64(uintptr(raw_data(data)))
+	for segment in view.segments {
+		name := fixed_name(&segment.segname)
+		switch name {
+		case "__PAGEZERO":
+			segment.vmsize = 0
+		case "__LINKEDIT", "__DWARF":
+			delta := buffer + segment.fileoff - segment.vmaddr
+			segment.vmaddr += delta
+			for section in view.sections {
+				if fixed_name(&section.segname) == name {
+					section.addr += delta
+				}
+			}
+		}
+	}
 }
 
 loaded_export :: proc(name: string) -> (address: rawptr, ok: bool) {
@@ -425,6 +482,15 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object)
 	}
 	if veneer_block != nil && !make_executable(veneer_block, veneer_size) {
 		return {}, Load_Failed{kind = .Load_Library_Failed, os_error = last_alloc_error()}
+	}
+	if debugger_attached() {
+		// Kept on the heap: the debugger reads it from memory
+		symfile, made := make_dsym(path, stem)
+		if !made {
+			symfile = slice.clone(data) // the module: symbols, but no line information
+		}
+		prepare_jit_symfile(symfile)
+		register_with_debugger(symfile)
 	}
 	return symbols, nil
 }

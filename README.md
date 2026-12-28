@@ -289,6 +289,8 @@ Debugging works when:
   a DLL with a PDB, so no setup is necessary.
 - The debugger is gdb or lldb on Linux, with the setup in
   [Linux debugger setup](#linux-debugger-setup).
+- The debugger is lldb on macOS, with the setup in
+  [macOS debugger setup](#macos-debugger-setup).
 
 Debugging does not work when:
 
@@ -296,9 +298,10 @@ Debugging does not work when:
   again.
 - You set an lldb breakpoint by name, such as `main::helper`. lldb reads `::` as a C++ scope.
   Use a file and line, or `breakpoint set -r '^main::helper$'`.
-- On Windows, you set breakpoints on the `proc` line and the first line of a small procedure
-  before the first patch. `patch()` fails with `Breakpoint_In_Redirect`. Remove one of the
-  breakpoints and patch again.
+- You set breakpoints on the `proc` line and the first line of a small procedure before the
+  first patch. `patch()` fails with `Breakpoint_In_Redirect`. Remove one of the breakpoints and
+  patch again. On macOS, a breakpoint on the `proc` line alone can also cause this error, when
+  the first instruction of the procedure is not a stack change.
 
 A breakpoint on the `proc` line, set before the first patch, also stops once in the old exe
 copy on each call. The call then continues into the new code.
@@ -366,3 +369,21 @@ Thus give lldb the number. If you set `-define:LIVEPATCH_SIGNAL=<n>`, use `SIG<n
   "preRunCommands": ["process handle 62 --stop false --notify false --pass true"]
 }
 ```
+
+### macOS debugger setup
+
+macOS suspends the other threads without a signal, so lldb needs no signal setup. lldb learns
+of each patch through the GDB JIT interface, which is off by default. Turn it on once for each
+session, or put the command in `~/.lldbinit`:
+
+```
+settings set plugin.jit-loader.gdb.enable on
+```
+
+In VS Code or Zed with CodeLLDB, put the same command in `initCommands`, as in the Linux
+examples above, and leave out `preRunCommands`.
+
+When a debugger is attached, `patch()` runs `dsymutil` on each patch module. dsymutil
+collects the debug info of the patch into a `.dSYM` next to the module, and lldb reads it
+from memory. dsymutil comes with the Xcode command line tools. It adds about one second to
+each patch.
