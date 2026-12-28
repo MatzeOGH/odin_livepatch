@@ -6,7 +6,10 @@ package livepatch
 
 when LIVEPATCH {
 
-	Watch_Platform :: struct {
+	// On the heap: Windows writes to it between polls, so it must not move
+	Watch_Platform :: ^Watch_Read
+
+	Watch_Read :: struct {
 		directory:  win.HANDLE,
 		event:      win.HANDLE,
 		overlapped: win.OVERLAPPED,
@@ -36,12 +39,19 @@ when LIVEPATCH {
 			win.CloseHandle(directory)
 			return Watch_Start_Failed{kind = .Cannot_Create_Event, os_error = os.Platform_Error(win.GetLastError())}
 		}
-		watcher.platform = {directory = directory, event = event}
+		platform, alloc_err := new(Watch_Read, watcher.allocator)
+		if alloc_err != nil {
+			win.CloseHandle(event)
+			win.CloseHandle(directory)
+			return Watch_Start_Failed{kind = .Out_Of_Memory}
+		}
+		platform.directory, platform.event = directory, event
+		watcher.platform = platform
 		return nil
 	}
 
 	watch_platform_changes :: proc(watcher: ^Watcher) -> (affects: bool, err: Watch_Error) {
-		platform := &watcher.platform
+		platform := watcher.platform
 		if !platform.reading {
 			return false, watch_begin_read(platform)
 		}
@@ -61,7 +71,7 @@ when LIVEPATCH {
 	}
 
 	watch_platform_stop :: proc(watcher: ^Watcher) {
-		platform := &watcher.platform
+		platform := watcher.platform
 		if platform.reading {
 			bytes: win.DWORD
 			_ = win.CancelIoEx(platform.directory, &platform.overlapped)
@@ -69,9 +79,10 @@ when LIVEPATCH {
 		}
 		_ = win.CloseHandle(platform.event)
 		_ = win.CloseHandle(platform.directory)
+		free(platform, watcher.allocator)
 	}
 
-	watch_begin_read :: proc(platform: ^Watch_Platform) -> Watch_Error {
+	watch_begin_read :: proc(platform: Watch_Platform) -> Watch_Error {
 		platform.overlapped = win.OVERLAPPED{hEvent = platform.event}
 		_ = win.ResetEvent(platform.event)
 		ok := win.ReadDirectoryChangesW(
