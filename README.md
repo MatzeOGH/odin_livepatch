@@ -156,9 +156,9 @@ The strings in an error are on the heap. Free them with `error_delete(err)`.
   thread holds the allocator, I/O, or application lock, the hook waits forever. Allocate
   all memory for the migration before you call `patch()`.
 - **A type layout changes in a global stored by value.** The global keeps its old storage. On
-  Linux, `patch()` returns `Global_Grew` when the global is larger in the patch. On Windows, the
-  object files have no symbol sizes, so new code writes past the end and corrupts the next
-  global. When the size stays the same, new code reads the old bytes in the new layout. Put
+  Linux, `patch()` returns `Global_Grew` when the global is larger in the patch. On Windows and
+  macOS, the object files have no symbol sizes, so new code writes past the end and corrupts the
+  next global. When the size stays the same, new code reads the old bytes in the new layout. Put
   the state behind a pointer.
 - **A type layout changes and no post hook migrates the heap data.** New code reads data in
   the old layout.

@@ -5,8 +5,8 @@ Each directory here is one test. GitHub Actions runs all of them on Windows, Lin
 ## Rules for a test
 
 - A test checks one feature. The first comment in `main.odin` tells which.
-- A test has only its own files: `main.odin`, `build.bat` (Windows) and `build.sh` (Linux), and more files or packages if the feature needs them. It does not use a shared script. Most tests have the same build scripts. A test that needs other build flags changes its own copy.
-- A test for one system has only the build script of that system. The runner skips it on the other system. For example, `reject_global_grew` and `thread_blocks_signal` have only `build.sh`.
+- A test has only its own files: `main.odin`, `build.bat` (Windows) and `build.sh` (Linux and macOS), and more files or packages if the feature needs them. It does not use a shared script. Most tests have the same build scripts. A test that needs other build flags changes its own copy.
+- A test for one system has only the build script of that system. The runner skips it on the other system. For example, `reject_global_grew` has only `build.sh`. macOS also uses `build.sh`, so a Linux-only test also has a file `linux_only`, which tells why.
 - `VERSION :: #config(VERSION, 1)` selects the version of the code. Use `when VERSION == N` for code that changes shape. The source files do not change during a test.
 - The exe is version 1. The test then applies version 2 and version 3 as patches, or more. Two patches find errors in a patch that works only one time.
 - Each test runs at `-o:none`, `-o:minimal` and `-o:speed`. On Linux, each test also runs as a PIE and with `-reloc-mode:static`. Each test must also build with `LIVEPATCH=false`. The runner does this build at one `-o:` level only (`-o:none`, or the first level of the run): the level does not change it.
