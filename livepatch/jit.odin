@@ -23,8 +23,10 @@ when LIVEPATCH {
 	@(export, link_name = "__jit_debug_descriptor")
 	jit_debug_descriptor := Jit_Descriptor{version = 1}
 
+	// The debugger has a breakpoint in this procedure. An inlined call does not reach it, and then
+	// the debugger does not learn of the patch.
 	@(export, link_name = "__jit_debug_register_code")
-	jit_debug_register_code :: proc "c" () {
+	jit_debug_register_code :: #force_no_inline proc "c" () {
 		sync.atomic_signal_fence(.Seq_Cst)
 	}
 
