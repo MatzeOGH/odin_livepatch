@@ -95,7 +95,7 @@ load_exe_symbols :: proc(exe_path: string) {
 			name        = fixed_name(&section.sectname),
 			start       = exe_slide + uintptr(section.addr),
 			size        = int(section.size),
-			code        = macho_is_code(section) && fixed_name(&section.segname) == "__TEXT",
+			code        = macho_is_code(section) && fixed_name(&section.segname) == "__TEXT", // replace_code also replaces the pages between two sites
 			variable    = section_holds_variables(section),
 			file_offset = int(section.offset),
 			file_size   = len(bytes),
@@ -137,38 +137,39 @@ make_exe_writable :: proc() -> Error {
 		}
 	}
 	page := mem.align_backward_uintptr(uintptr(rawptr(make_exe_writable)), PAGE_SIZE)
-	if !replace_code_page(page, nil) {
+	if !replace_code(page, PAGE_SIZE, nil) {
 		return Commit_Failed{os_error = code_error}
 	}
 	return nil
 }
 
-replace_code_page :: proc(page: uintptr, keys: []rawptr) -> bool {
-	copy_page := posix.mmap(nil, uint(PAGE_SIZE), PROT_RW, {.PRIVATE, .ANONYMOUS})
-	if copy_page == posix.MAP_FAILED {
+// Replaces the pages with a copy that has the jumps of the sites `keys`. One remap: all or nothing.
+replace_code :: proc(start, size: uintptr, keys: []rawptr) -> bool {
+	code := posix.mmap(nil, uint(size), PROT_RW, {.PRIVATE, .ANONYMOUS})
+	if code == posix.MAP_FAILED {
 		code_error = errno_error()
 		return false
 	}
-	defer posix.munmap(copy_page, uint(PAGE_SIZE))
-	runtime.mem_copy_non_overlapping(copy_page, rawptr(page), int(PAGE_SIZE))
+	defer posix.munmap(code, uint(size))
+	runtime.mem_copy_non_overlapping(code, rawptr(start), int(size))
 	for key in keys {
 		redirect_site := sites[key]
-		(^u32)(rawptr(uintptr(copy_page) + (uintptr(redirect_site.site) - page)))^ = site_word(redirect_site)
+		(^u32)(uintptr(code) + uintptr(redirect_site.site) - start)^ = site_word(redirect_site)
 	}
-	if posix.mprotect(copy_page, uint(PAGE_SIZE), PROT_RX) != .OK {
+	if posix.mprotect(code, uint(size), PROT_RX) != .OK {
 		code_error = errno_error()
 		return false
 	}
-	target := u64(page)
+	target := u64(start)
 	current, maximum: i32
 	task := darwin.mach_task_self()
-	result := darwin.mach_vm_remap(task, &target, u64(PAGE_SIZE), 0, transmute(i32)(darwin.VM_FLAGS_FIXED | {.Overwrite}),
-	                               task, u64(uintptr(copy_page)), true, &current, &maximum, .Copy)
-	if result != .Success || target != u64(page) {
+	result := darwin.mach_vm_remap(task, &target, u64(size), 0, transmute(i32)(darwin.VM_FLAGS_FIXED | {.Overwrite}),
+	                               task, u64(uintptr(code)), true, &current, &maximum, .Copy)
+	if result != .Success || target != u64(start) {
 		code_error = os.Platform_Error(i32(result)) // a kern_return_t, not an errno
 		return false
 	}
-	sys_icache_invalidate(rawptr(page), uint(PAGE_SIZE))
+	sys_icache_invalidate(rawptr(start), uint(size))
 	return true
 }
 

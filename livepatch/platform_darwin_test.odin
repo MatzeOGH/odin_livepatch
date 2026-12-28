@@ -3,7 +3,9 @@ package livepatch
 
 import "core:log"
 import "core:os"
+import "core:slice"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 
 @(test)
@@ -54,4 +56,59 @@ test_replace_debug_addresses :: proc(t: ^testing.T) {
 	testing.expect_value(t, info, want)
 	replace_debug_addresses(info[:5], replacements) // too short for an address
 	testing.expect_value(t, info, want)
+}
+
+// A failed commit changes nothing. A commit writes two sites with a page between them.
+@(test)
+test_commit_all_or_nothing :: proc(t: ^testing.T) {
+	PAGE :: int(PAGE_SIZE)
+
+	// Three code pages, the trampolines, and their cells
+	memory := posix.mmap(nil, uint(5 * PAGE), PROT_RW, {.PRIVATE, .ANONYMOUS})
+	if !testing.expect(t, memory != posix.MAP_FAILED) {
+		return
+	}
+	defer posix.munmap(memory, uint(5 * PAGE))
+	bytes := slice.bytes_from_ptr(memory, 5 * PAGE)
+	code := slice.reinterpret([]u32, bytes[:3 * PAGE])
+	for &word, i in code {
+		word = u32(i)
+	}
+	want := slice.clone(code)
+	defer delete(want)
+	testing.expect(t, posix.mprotect(memory, uint(3 * PAGE), PROT_RX) == .OK)
+
+	saved_sites := sites
+	defer sites = saved_sites
+	sites = make(map[rawptr]Redirect_Site)
+	defer delete(sites)
+
+	old_body, new_body: u8
+	merged: Merged
+	defer delete(merged.redirects)
+	entries := [?]rawptr{&bytes[0], &bytes[64], &bytes[2 * PAGE + 8]} // the first is already written
+	for entry, i in entries {
+		sites[entry] = {site = entry, call = entry, trampoline = &bytes[3 * PAGE + 16 * i], written = i == 0}
+		append(&merged.redirects, Redirect{from = entry, body = &new_body})
+	}
+	write_trampoline_target(sites[entries[0]].trampoline, &old_body)
+
+	too_far := rawptr(uintptr(1) << 62) // mmap of the copy fails
+	sites[too_far] = {site = too_far, call = too_far, trampoline = &bytes[3 * PAGE + 48]}
+	append(&merged.redirects, Redirect{from = too_far, body = &new_body})
+
+	testing.expect(t, !commit(&merged, nil, nil, nil), "the commit fails")
+	testing.expect(t, code_error != nil, "the error has a cause")
+	testing.expect(t, trampoline_cell(sites[entries[0]].trampoline)^ == &old_body, "the old jump keeps its target")
+	testing.expect(t, slice.equal(code, want), "the code is unchanged")
+	testing.expect(t, !sites[entries[1]].written)
+
+	pop(&merged.redirects)
+	testing.expect(t, commit(&merged, nil, nil, nil), "the next commit succeeds")
+	testing.expect(t, trampoline_cell(sites[entries[0]].trampoline)^ == &new_body)
+	for entry in entries[1:] {
+		want[(uintptr(entry) - uintptr(memory)) / 4] = site_word(sites[entry])
+		testing.expect(t, sites[entry].written)
+	}
+	testing.expect(t, slice.equal(code, want), "only the two jumps changed")
 }
