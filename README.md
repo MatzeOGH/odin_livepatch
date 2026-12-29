@@ -127,7 +127,9 @@ livepatch matches the code and data of a patch to the exe by their link names.
 - A patch cannot add a global whose initial value the startup code computes (`Global_Needs_Init`).
 - On macOS, a patch cannot use an Objective-C selector or class that the exe does not use
   (`Global_Needs_Init`). The startup code registers them.
-- Old code stays in memory. Restart after many patches.
+- On macOS, the exe can have up to 122 MB of code. Large globals and `#load` data do not count.
+- Old code stays in memory. Restart after many patches. Each patch also has its own copy of the
+  large globals and the `#load` data, and all patches must fit in 2 GB near the exe.
 - On other targets, the API compiles to no-ops.
 
 ## Errors and crashes

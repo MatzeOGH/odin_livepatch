@@ -35,3 +35,5 @@ tests/ci/*/app.log
 tests/ci/*/lldb_commands.txt
 tests/ci/*/raddbg.log
 tests/ci/*/test.raddbg_user
+# The file that the large_rodata test loads
+tests/ci/large_rodata/*.bin
