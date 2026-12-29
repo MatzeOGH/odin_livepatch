@@ -1,8 +1,6 @@
 #+build windows amd64
 package livepatch
 
-// COFF object parsing. AMD64 only.
-
 import pe "core:debug/pe"
 import "core:encoding/base64"
 import "core:slice"
@@ -148,7 +146,6 @@ is_object_local :: proc(symbol: ^Coff_Symbol, name: string, section_name: string
 	return name == section_name || strings.has_prefix(name, ".L")
 }
 
-// Debug info and linker directives
 is_discarded_section :: proc "contextless" (section: ^pe.Section_Header32) -> bool {
 	return section.characteristics & (.MEM_DISCARDABLE | .LNK_REMOVE) != {}
 }

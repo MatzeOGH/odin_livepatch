@@ -95,7 +95,6 @@ when LIVEPATCH {
 					delete_key(&watcher.platform.directories, event.wd)
 				}
 			case .ISDIR in event.mask:
-				// A new directory
 				if event.mask & {.CREATE, .MOVED_TO} != {} && !watch_skips_directory(name) {
 					if parent, found := watcher.platform.directories[event.wd]; found {
 						path, _ := filepath.join({parent, name}, context.temp_allocator)

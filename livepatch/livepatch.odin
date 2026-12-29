@@ -153,7 +153,6 @@ when LIVEPATCH {
 		return pending, nil
 	}
 
-	// Sets the body of each redirect to its address in the patch module
 	find_bodies :: proc(redirects: []Redirect, module: Patch_Module) -> Error {
 		for &redirect in redirects {
 			redirect.body = rawptr(module[redirect.name] or_else 0)

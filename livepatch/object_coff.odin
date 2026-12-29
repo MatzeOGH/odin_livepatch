@@ -31,7 +31,6 @@ object_max_image_size :: proc(object: Loaded_Object) -> (size: int) {
 	return
 }
 
-// Skips the auxiliary records.
 next_object_symbol :: proc(object: Loaded_Object, cursor: ^int) -> (symbol: Object_Symbol, ok: bool) {
 	view := object.view
 	coff_symbol, symbol_index := next_coff_symbol(object.data, view.symbol_table_offset, view.symbol_count, cursor) or_return
@@ -85,7 +84,6 @@ needs_near_address :: proc(refs: Near_References, name: string) -> bool {
 	return true
 }
 
-// A COFF object with the absolute symbols
 absolute_symbols_object :: proc(merged: ^Merged) -> []byte {
 	cell_count := len(merged.debug_cells)
 	symbol_count := len(merged.aliases) + len(merged.call_aliases) + len(merged.externals) + cell_count
