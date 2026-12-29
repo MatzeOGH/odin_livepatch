@@ -1,11 +1,70 @@
 #+build darwin arm64
 package macos_unit
 
+import "base:runtime"
 import lp "../../livepatch"
+import "core:log"
+import "core:slice"
+import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 
 exe_anchor: u8
+
+@(test)
+test_next_gap :: proc(t: ^testing.T) {
+	PAGE :: lp.PAGE_SIZE
+	memory := posix.mmap(nil, uint(5 * PAGE), lp.PROT_RW, {.PRIVATE, .ANONYMOUS})
+	if !testing.expect(t, memory != posix.MAP_FAILED) {
+		return
+	}
+	defer posix.munmap(memory, uint(5 * PAGE))
+	base := uintptr(memory)
+	posix.munmap(rawptr(base + 2 * PAGE), uint(PAGE))
+
+	cursor := base
+	start, end, ok := lp.next_gap(&cursor, base + 5 * PAGE)
+	testing.expect(t, ok, "finds the free page")
+	testing.expect_value(t, start, base + 2 * PAGE)
+	testing.expect_value(t, end, base + 3 * PAGE)
+	_, _, ok = lp.next_gap(&cursor, base + 5 * PAGE)
+	testing.expect(t, !ok, "there is one gap")
+}
+
+@(test)
+test_alloc_near :: proc(t: ^testing.T) {
+	saved_start, saved_end := lp.exe_start, lp.exe_end
+	defer lp.exe_start, lp.exe_end = saved_start, saved_end
+	set_exe_range()
+
+	BLOCK :: 3 * int(lp.PAGE_SIZE)
+	blocks: [dynamic]uintptr
+	defer {
+		for block in blocks {
+			lp.page_free(rawptr(block), BLOCK)
+		}
+		delete(blocks)
+	}
+	for _ in 0 ..< 40 {
+		memory := lp.alloc_near(BLOCK, reach = lp.MODULE_REACH)
+		if !testing.expect(t, memory != nil, "memory near the exe") {
+			return
+		}
+		append(&blocks, uintptr(memory))
+		slice.bytes_from_ptr(memory, BLOCK)[BLOCK - 1] = 1 // is writable
+	}
+	slice.sort(blocks[:])
+	for block, i in blocks {
+		testing.expect(t, block + uintptr(BLOCK) <= lp.exe_start + lp.MODULE_REACH, "in reach above")
+		testing.expect(t, block + lp.MODULE_REACH >= lp.exe_end, "in reach below")
+		testing.expect(t, i == 0 || blocks[i - 1] + uintptr(BLOCK) <= block, "no overlap")
+	}
+
+	report := lp.near_memory_report(lp.BRANCH_REACH)
+	defer delete(report, runtime.heap_allocator())
+	log.info(report) // shows what macOS puts near an exe
+	testing.expect(t, strings.contains(report, "KB, tag"), "the report lists regions")
+}
 
 // Runs each trampoline: it must reach its target with the stack pointer that the caller had
 @(test)

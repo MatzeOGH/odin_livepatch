@@ -9,6 +9,7 @@ REDIRECT_SIZE :: size_of(Jmp_Rel32)
 TRAMPOLINE_SIZE :: 32
 TRAMPOLINE_TARGET :: 24 // offset of the 8-byte target
 BRANCH_REACH :: uintptr(0x7800_0000) // rel32 reach is 2GB
+MODULE_REACH :: BRANCH_REACH
 
 Jmp_Rel32 :: struct #packed { opcode: u8, rel: i32 }        // E9 rel32
 Jmp_Rip :: struct #packed { opcode: [2]u8, disp: i32 }      // FF 25 disp32

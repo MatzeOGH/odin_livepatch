@@ -2,7 +2,7 @@
 package livepatch
 
 import "base:runtime"
-import "core:mem"
+@(require) import "core:mem"
 import "core:slice"
 import "core:strings"
 
@@ -90,7 +90,10 @@ near_range :: proc(reach := BRANCH_REACH) -> (lo, hi: uintptr, ok: bool) {
 	if size >= reach {
 		return
 	}
-	window := (reach - size) / 2
+	window := reach - size
+	when ODIN_OS != .Darwin {
+		window /= 2 // two addresses in the range must reach each other. On macOS, veneers do that.
+	}
 	lo = exe_base() > window ? exe_base() - window : 0
 	return lo, exe_base() + size + window, true
 }
@@ -105,27 +108,43 @@ alloc_near :: proc(size: int, commit := true, reach := BRANCH_REACH) -> rawptr {
 	if !ok {
 		return nil
 	}
-	STEP :: uintptr(0x0010_0000)
-	GRANULE :: uintptr(0x10000) // the allocation granularity of Windows, a multiple of each page size
-	rounded := mem.align_forward_uintptr(uintptr(size), GRANULE)
-	top := mem.align_forward_uintptr(exe_base() + exe_image_size(), GRANULE)
-	bottom := mem.align_backward_uintptr(exe_base(), GRANULE)
-	for offset := uintptr(0); ; offset += STEP {
-		tried := false
-		if above := top + offset; above + rounded <= hi {
-			tried = true
-			if memory := page_alloc_at(above, size, commit); memory != nil {
-				return memory
+	when ODIN_OS == .Darwin {
+		return alloc_in_gap(lo, hi, size, commit)
+	} else {
+		return alloc_at_steps(lo, hi, size, commit)
+	}
+}
+
+when ODIN_OS != .Darwin {
+
+	near_memory_report :: proc(reach: uintptr) -> string {
+		return ""
+	}
+
+	alloc_at_steps :: proc(lo, hi: uintptr, size: int, commit: bool) -> rawptr {
+		STEP :: uintptr(0x0010_0000)
+		GRANULE :: uintptr(0x10000) // the allocation granularity of Windows, a multiple of each page size
+		rounded := mem.align_forward_uintptr(uintptr(size), GRANULE)
+		top := mem.align_forward_uintptr(exe_base() + exe_image_size(), GRANULE)
+		bottom := mem.align_backward_uintptr(exe_base(), GRANULE)
+		for offset := uintptr(0); ; offset += STEP {
+			tried := false
+			if above := top + offset; above + rounded <= hi {
+				tried = true
+				if memory := page_alloc_at(above, size, commit); memory != nil {
+					return memory
+				}
 			}
-		}
-		if bottom >= offset + rounded && bottom - offset - rounded >= lo {
-			tried = true
-			if memory := page_alloc_at(bottom - offset - rounded, size, commit); memory != nil {
-				return memory
+			if bottom >= offset + rounded && bottom - offset - rounded >= lo {
+				tried = true
+				if memory := page_alloc_at(bottom - offset - rounded, size, commit); memory != nil {
+					return memory
+				}
 			}
-		}
-		if !tried {
-			return nil
+			if !tried {
+				return nil
+			}
 		}
 	}
+
 }

@@ -69,7 +69,7 @@ Global_Grew       :: struct {name: string, old_size, new_size: int}
 Load_Failed :: struct {
 	kind:     Load_Error_Kind,
 	os_error: Os_Error, // .Cannot_Write_File, .Cannot_Run_Linker, .Load_Library_Failed, and why the memory was refused for .No_Near_Memory, .No_Stub_Memory
-	output:   string,   // .Link_Failed: the linker output
+	output:   string,   // .Link_Failed: the linker output. .No_Near_Memory: the used memory (macOS)
 }
 Load_Error_Kind :: enum {
 	Exe_Path_Unknown,

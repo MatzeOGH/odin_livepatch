@@ -36,7 +36,7 @@ link_and_load :: proc(output_dir: string, objects: []Loaded_Object, merged: Merg
 
 	reserve := alloc_module(size)
 	if reserve == nil {
-		return {}, Load_Failed{kind = .No_Near_Memory, os_error = last_alloc_error()}
+		return {}, Load_Failed{kind = .No_Near_Memory, os_error = last_alloc_error(), output = near_memory_report(MODULE_REACH)}
 	}
 	base := uintptr(reserve)
 	link_err := run_linker(objects, absolute_object_path, stem, base)

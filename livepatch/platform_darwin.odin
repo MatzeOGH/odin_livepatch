@@ -197,6 +197,90 @@ last_alloc_error :: proc() -> os.Error {
 	return alloc_error
 }
 
+Region :: struct {
+	start, end: uintptr,
+	tag:        u32, // VM_MEMORY_*: who allocated it
+}
+
+// The first region that ends after `address`
+next_region :: proc(address: uintptr) -> (region: Region, ok: bool) {
+	start, size := u64(address), u64(0)
+	depth: u32
+	info: [19]u32 // vm_region_submap_info_64, which is packed: the one of core:sys/darwin is not
+	count := u32(len(info))
+	if darwin.mach_vm_region_recurse(darwin.mach_task_self(), &start, &size, &depth, darwin.vm_region_recurse_info_t(&info), &count) != .Success {
+		return
+	}
+	return {uintptr(start), uintptr(start + size), info[5]}, true
+}
+
+// The next free range in cursor..<hi. Moves the cursor past it.
+next_gap :: proc(cursor: ^uintptr, hi: uintptr) -> (start, end: uintptr, ok: bool) {
+	for cursor^ < hi {
+		start = cursor^
+		region, found := next_region(start)
+		end = found ? min(region.start, hi) : hi
+		cursor^ = found ? region.end : hi
+		if end > start {
+			return start, end, true
+		}
+	}
+	return
+}
+
+// Allocates in the free range nearest to the exe
+alloc_in_gap :: proc(lo, hi: uintptr, size: int, commit: bool) -> rawptr {
+	Candidate :: struct {
+		address, distance: uintptr,
+	}
+	rounded := mem.align_forward_uintptr(uintptr(size), PAGE_SIZE)
+	bottom, top := exe_base(), exe_base() + exe_image_size()
+	candidates := make([dynamic]Candidate, context.temp_allocator)
+	cursor := mem.align_forward_uintptr(lo, PAGE_SIZE)
+	for start, end in next_gap(&cursor, hi) {
+		if above := max(start, top); above + rounded <= end {
+			append(&candidates, Candidate{above, above - top})
+		} else if below := min(end, bottom); start + rounded <= below {
+			append(&candidates, Candidate{below - rounded, bottom - below})
+		}
+	}
+	slice.sort_by(candidates[:], proc(a, b: Candidate) -> bool { return a.distance < b.distance })
+	for candidate in candidates {
+		if memory := page_alloc_at(candidate.address, size, commit); memory != nil {
+			return memory
+		}
+	}
+	return nil
+}
+
+// The regions near the exe, for the error when no memory is free there
+near_memory_report :: proc(reach: uintptr) -> string {
+	MAX_LINES :: 64
+	lo, hi, ok := near_range(reach)
+	if !ok {
+		return error_text("the exe is too large")
+	}
+	report := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&report, "exe %x-%x, searched %x-%x. Used:\n", exe_start, exe_end, lo, hi)
+	address := lo
+	for line := 0; line < MAX_LINES && address < hi; line += 1 {
+		region := next_region(address) or_break
+		for {
+			next := next_region(region.end) or_break
+			if next.start != region.end || next.tag != region.tag {
+				break
+			}
+			region.end = next.end
+		}
+		if region.start >= hi {
+			break
+		}
+		fmt.sbprintf(&report, "%x-%x %d KB, tag %d\n", region.start, region.end, (region.end - region.start) >> 10, region.tag)
+		address = region.end
+	}
+	return error_text(strings.to_string(report))
+}
+
 page_free :: proc(memory: rawptr, size: int) {
 	posix.munmap(memory, uint(size))
 }
