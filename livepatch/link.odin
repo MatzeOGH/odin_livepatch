@@ -40,11 +40,14 @@ link_and_load :: proc(output_dir: string, objects: []Loaded_Object, merged: Merg
 	}
 	base := uintptr(reserve)
 	link_err := run_linker(objects, absolute_object_path, stem, base)
-	page_free(reserve, size)
+	// Windows: LoadLibrary needs a free range. Elsewhere the range stays reserved until the load.
+	if ODIN_OS == .Windows || link_err != nil {
+		page_free(reserve, size)
+	}
 	if link_err != nil {
 		return {}, link_err
 	}
-	return load_patch_module(stem, base, objects, merged)
+	return load_patch_module(stem, base, size, objects, merged)
 }
 
 run_linker_command :: proc(command: []string) -> Error {

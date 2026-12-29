@@ -551,7 +551,10 @@ find_linker :: proc() -> (path, flags: string, ok: bool) {
 	return
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
+	defer if err != nil {
+		page_free(rawptr(base), reserved)
+	}
 	elf_path := strings.concatenate({stem, ".elf"}, context.temp_allocator)
 	attached := debugger_attached()
 	allocator := attached ? context.allocator : context.temp_allocator
@@ -577,20 +580,16 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object,
 			end = max(end, mem.align_forward_uintptr(uintptr(segment.vaddr + segment.memsz), PAGE_SIZE))
 		}
 	}
-	if start != base || end <= start {
+	reserved_end := mem.align_forward_uintptr(base + uintptr(reserved), PAGE_SIZE)
+	if start != base || end <= start || end > reserved_end {
 		return {}, Load_Failed{kind = .Wrong_Load_Base}
 	}
-	mapping, map_err := linux.mmap(start, uint(end - start), {.READ, .WRITE}, {.PRIVATE, .ANONYMOUS, .FIXED_NOREPLACE})
-	if map_err != .NONE || uintptr(mapping) != start {
-		if map_err == .NONE {
-			linux.munmap(mapping, uint(end - start))
-		}
-		return {}, Load_Failed{kind = .Wrong_Load_Base, os_error = os.Platform_Error(map_err)}
+	if protect_err := linux.mprotect(rawptr(start), uint(end - start), {.READ, .WRITE}); protect_err != .NONE {
+		return {}, Load_Failed{kind = .Load_Library_Failed, os_error = os.Platform_Error(protect_err)}
 	}
 	for segment in view.segments {
 		if segment.type == PT_LOAD && segment.filesz > 0 {
 			if int(segment.offset + segment.filesz) > len(data) || segment.filesz > segment.memsz {
-				linux.munmap(mapping, uint(end - start))
 				return {}, Load_Failed{kind = .Load_Library_Failed}
 			}
 			copy(([^]u8)(rawptr(uintptr(segment.vaddr)))[:segment.filesz], data[segment.offset:][:segment.filesz])
@@ -619,7 +618,6 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object,
 			continue
 		}
 		if protect_err := linux.mprotect(rawptr(run_start), uint(page - run_start), run_protection); protect_err != .NONE {
-			linux.munmap(mapping, uint(end - start))
 			return {}, Load_Failed{kind = .Load_Library_Failed, os_error = os.Platform_Error(protect_err)}
 		}
 		if page >= end {
@@ -628,6 +626,9 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object,
 		run_start, run_protection = page, protection
 	}
 
+	if end < reserved_end {
+		page_free(rawptr(end), int(reserved_end - end))
+	}
 	if attached {
 		register_with_debugger(data)
 	}

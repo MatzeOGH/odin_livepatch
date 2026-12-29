@@ -435,7 +435,10 @@ find_ld64_lld :: proc() -> (path: string, ok: bool) {
 	return on_path("ld64.lld")
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
+	defer if err != nil {
+		page_free(rawptr(base), reserved)
+	}
 	path := strings.concatenate({stem, ".macho"}, context.temp_allocator)
 	data, read_err := os.read_entire_file_from_path(path, context.temp_allocator)
 	if read_err != nil {
@@ -454,29 +457,16 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object,
 		start = min(start, mem.align_backward_uintptr(uintptr(segment.vmaddr), PAGE_SIZE))
 		end = max(end, mem.align_forward_uintptr(uintptr(segment.vmaddr + segment.vmsize), PAGE_SIZE))
 	}
-	if start != base || end <= start {
+	// The module can be out of branch reach of the exe, so its far branches need veneers
+	veneers := Module_Veneers{next = end, at = make(map[uintptr]uintptr, context.temp_allocator)}
+	veneer_size := mem.align_forward_int(far_branch_targets(objects) * MODULE_VENEER_SIZE, int(PAGE_SIZE))
+	used_end := end + uintptr(veneer_size)
+	reserved_end := mem.align_forward_uintptr(base + uintptr(reserved), PAGE_SIZE)
+	if start != base || end <= start || used_end > reserved_end {
 		return {}, Load_Failed{kind = .Wrong_Load_Base}
 	}
-	memory := page_alloc_at(start, int(end - start), commit = true)
-	if memory == nil {
-		return {}, Load_Failed{kind = .Wrong_Load_Base, os_error = last_alloc_error()}
-	}
-	defer if err != nil {
-		page_free(memory, int(end - start))
-	}
-	// The module can be out of branch reach of the exe, so its far branches need veneers
-	veneers := Module_Veneers{at = make(map[uintptr]uintptr, context.temp_allocator)}
-	veneer_size := mem.align_forward_int(far_branch_targets(objects) * MODULE_VENEER_SIZE, int(PAGE_SIZE))
-	veneer_block: rawptr
-	defer if err != nil && veneer_block != nil {
-		page_free(veneer_block, veneer_size)
-	}
-	if veneer_size > 0 {
-		veneer_block = page_alloc_at(end, veneer_size, commit = true)
-		if veneer_block == nil {
-			return {}, Load_Failed{kind = .No_Near_Memory, os_error = last_alloc_error()}
-		}
-		veneers.next = end
+	if posix.mprotect(rawptr(start), uint(used_end - start), PROT_RW) != .OK {
+		return {}, Load_Failed{kind = .Load_Library_Failed, os_error = errno_error()}
 	}
 	for segment in view.segments {
 		if !is_mapped(segment) || segment.filesize == 0 {
@@ -510,8 +500,11 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object,
 			sys_icache_invalidate(rawptr(segment_start), uint(segment_end - segment_start))
 		}
 	}
-	if veneer_block != nil && !make_executable(veneer_block, veneer_size) {
+	if veneer_size > 0 && !make_executable(rawptr(end), veneer_size) {
 		return {}, Load_Failed{kind = .Load_Library_Failed, os_error = last_alloc_error()}
+	}
+	if used_end < reserved_end {
+		page_free(rawptr(used_end), int(reserved_end - used_end))
 	}
 	if debugger_attached() {
 		// Kept on the heap: the debugger reads it from memory

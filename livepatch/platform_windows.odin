@@ -282,7 +282,7 @@ run_linker :: proc(objects: []Loaded_Object, absolute_object_path, stem: string,
 	return run_linker_command({linker_path, strings.concatenate({"@", response_path}, context.temp_allocator)})
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
 	dll_path := strings.concatenate({stem, ".dll"}, context.temp_allocator)
 	map_path := strings.concatenate({stem, ".map"}, context.temp_allocator)
 	dll := win.LoadLibraryExW(win.utf8_to_wstring(dll_path), nil, {})

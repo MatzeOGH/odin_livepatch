@@ -31,6 +31,7 @@ object_max_image_size :: proc(object: Loaded_Object) -> (size: int) {
 		}
 	}
 	if symbol_table := object.view.symbol_table; symbol_table != nil {
+		// Also the room for the veneers: at most one per symbol
 		size += 3 * int(symbol_table.nsyms) * size_of(Nlist_64) + 2 * int(symbol_table.strsize)
 	}
 	return
