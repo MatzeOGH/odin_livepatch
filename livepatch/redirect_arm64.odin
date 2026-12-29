@@ -2,33 +2,51 @@
 package livepatch
 
 import "core:mem"
-import "core:slice"
+import "core:sys/posix"
 
 REDIRECT_SIZE :: 4
 
 BRANCH_REACH :: uintptr(126 << 20) // reaches ±128MB, keep a 2MB margin
 MODULE_REACH :: uintptr(2 << 30)
-VENEERS_PER_BLOCK :: int(PAGE_SIZE) / size_of(Veneer)
-LDR_X16_TARGET :: u32(0x5800_0000) | u32(PAGE_SIZE / 4) << 5 | 16 // ldr x16, #PAGE_SIZE
-LDR_X16_UNDO   :: LDR_X16_TARGET - 1 << 5                          // ldr x16, #(PAGE_SIZE - 4)
-BR_X16         :: u32(0xD61F_0200)                               // br x16
-NOP            :: u32(0xD503_201F)
-BRK_MASK       :: u32(0xFFE0_001F)
-BRK            :: u32(0xD420_0000) // brk #imm16, the breakpoint of a debugger
+ADD_SP_X16 :: u32(0x8B30_63FF) // add sp, sp, x16
+BR_X16     :: u32(0xD61F_0200) // br x16
+NOP        :: u32(0xD503_201F)
+BRK_MASK   :: u32(0xFFE0_001F)
+BRK        :: u32(0xD420_0000) // brk #imm16, the breakpoint of a debugger
 
-ADD_IMM_64 :: u32(0b1_0_0_100010) // add (immediate), 64-bit
 SUB_IMM_64 :: u32(0b1_1_0_100010) // sub (immediate), 64-bit
 STP_PRE_64 :: u32(0b10_101_0_011_0) // stp (pre-index), 64-bit registers
 SP         :: u32(31)
 
-Veneer :: struct {
-	ldr, br: u32,
+Slot :: struct {
+	adrp, ldr, br, pad: u32,
 }
 
-// A trampoline that first undoes the instruction that a breakpoint site keeps. Its target
-// is PAGE_SIZE after its start, as for a Veneer.
-Undo_Veneer :: struct {
-	undo, ldr, br: u32,
+// A trampoline that first adds Slot_Cell.undo to sp, for a breakpoint site that keeps its first instruction
+Undo_Slot :: struct {
+	adrp, ldr_undo, add, ldr, br: u32,
+	pad: [3]u32,
+}
+
+// The cell of a trampoline has the same offset in slot_cells as the trampoline in the slot space
+Slot_Cell :: struct {
+	target: rawptr,
+	undo:   int,
+}
+
+SLOT_SPACE :: 4 << 20 // 262144 trampolines
+
+// The space for the trampolines. It is in __text, so the linker puts no data between it and the code.
+// Only the exe needs it, not the objects of a patch.
+@(link_section = "__TEXT,__text,regular,pure_instructions")
+slot_space: [1 when ODIN_BUILD_MODE == .Object else SLOT_SPACE + int(PAGE_SIZE)]u8
+
+slot_cells:      uintptr // not in slot_space: replace_code makes everything between two sites read-only
+slot_space_used: uintptr
+slot_pages:      [2]Slot_Page // without and with undo
+
+Slot_Page :: struct {
+	next, end: uintptr,
 }
 
 Branch :: bit_field u32 {
@@ -52,13 +70,10 @@ Stp_Pre_Index :: bit_field u32 {
 	opcode: u32 | 10,
 }
 
-trampoline_block: rawptr
-trampoline_used:  int
-
 mirror_init :: proc() {}
 
 alloc_module :: proc(size: int) -> rawptr {
-	return alloc_near(size, commit = false, reach = MODULE_REACH, from = BRANCH_REACH / 2)
+	return alloc_near(size, commit = false, reach = MODULE_REACH)
 }
 
 plan_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result) {
@@ -77,14 +92,13 @@ plan_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result
 			return {}, .Breakpoint
 		}
 		site = rawptr(uintptr(entry) + 4)
-		trampoline, ok = alloc_undo_trampoline(undo)
+		trampoline, ok = alloc_trampoline(undo)
 	} else {
 		trampoline, ok = alloc_trampoline()
 	}
-	if !ok {
+	if !ok || !branch_reaches(uintptr(site), uintptr(trampoline)) {
 		return {}, .No_Memory
 	}
-	assert(abs(i64(uintptr(trampoline)) - i64(uintptr(site))) < 1 << 27) // alloc_near keeps tramps in BRANCH_REACH
 	return Redirect_Site{site = site, trampoline = trampoline, call = entry}, .Ok
 }
 
@@ -101,63 +115,93 @@ breakpoint_at :: proc(address: uintptr) -> (instruction: u32, found: bool) {
 	return instruction, instruction != live // a brk that the exe has is code, not a breakpoint
 }
 
-// The instruction that undoes the stack change of `instruction`, the first one of a procedure.
+// The bytes that `instruction`, the first one of a procedure, takes from the stack.
 // keepable is false when that change cannot be undone.
-undo_of :: proc(instruction: u32) -> (undo: u32, keepable: bool) {
+undo_of :: proc(instruction: u32) -> (undo: int, keepable: bool) {
 	if instruction == NOP {
-		return NOP, true
+		return 0, true
 	}
 	sub := transmute(Add_Sub_Imm)instruction
 	if sub.opcode == SUB_IMM_64 && sub.rd == SP && sub.rn == SP {
-		sub.opcode = ADD_IMM_64
-		return transmute(u32)sub, true
+		return int(sub.imm12) << (12 * sub.shift), true
 	}
 	stp := transmute(Stp_Pre_Index)instruction
 	if stp.opcode == STP_PRE_64 && stp.rn == SP && stp.imm7 < 0 {
-		return transmute(u32)Add_Sub_Imm{rd = SP, rn = SP, imm12 = u32(-stp.imm7 * 8), opcode = ADD_IMM_64}, true
+		return int(-stp.imm7 * 8), true
 	}
 	return
 }
 
-// Note: two pages for each site with a breakpoint, which is rare. Use blocks as
-// alloc_trampoline does if many are needed.
-alloc_undo_trampoline :: proc(undo: u32) -> (trampoline: rawptr, ok: bool) {
-	memory := alloc_near(2 * int(PAGE_SIZE))
-	if memory == nil {
-		return
+alloc_trampoline :: proc(undo := 0) -> (trampoline: rawptr, ok: bool) {
+	page := &slot_pages[int(undo != 0)]
+	if page.next == page.end {
+		page^ = add_slot_page(undo != 0) or_return
 	}
-	(^Undo_Veneer)(memory)^ = {undo, LDR_X16_UNDO, BR_X16}
-	if !make_executable(memory, int(PAGE_SIZE)) {
-		page_free(memory, 2 * int(PAGE_SIZE))
-		return
-	}
-	return memory, true
-}
-
-alloc_trampoline :: proc() -> (trampoline: rawptr, ok: bool) {
-	if trampoline_block == nil || trampoline_used == VENEERS_PER_BLOCK {
-		memory := alloc_near(2 * int(PAGE_SIZE))
-		if memory == nil {
-			return
-		}
-		slice.fill(([^]Veneer)(memory)[:VENEERS_PER_BLOCK], Veneer{LDR_X16_TARGET, BR_X16})
-		if !make_executable(memory, int(PAGE_SIZE)) {
-			page_free(memory, 2 * int(PAGE_SIZE))
-			return
-		}
-		trampoline_block, trampoline_used = memory, 0
-	}
-	trampoline = &([^]Veneer)(trampoline_block)[trampoline_used]
-	trampoline_used += 1
+	trampoline = rawptr(page.next)
+	page.next += undo != 0 ? size_of(Undo_Slot) : size_of(Slot)
+	slot_cell(trampoline)^ = {undo = undo}
 	return trampoline, true
 }
 
-trampoline_cell :: proc "contextless" (trampoline: rawptr) -> ^rawptr {
-	return (^rawptr)(uintptr(trampoline) + PAGE_SIZE)
+// Fills the next page of the slot space with trampolines
+add_slot_page :: proc(with_undo: bool) -> (page: Slot_Page, ok: bool) {
+	if slot_cells == 0 {
+		slot_cells = uintptr(alloc_near(SLOT_SPACE, reach = MODULE_REACH)) // ADRP reaches it
+		if slot_cells == 0 {
+			return
+		}
+	}
+	start := slot_space_start() + slot_space_used
+	if start + PAGE_SIZE > uintptr(&slot_space) + len(slot_space) {
+		return
+	}
+	copy_page := posix.mmap(nil, uint(PAGE_SIZE), PROT_RW, {.PRIVATE, .ANONYMOUS})
+	if copy_page == posix.MAP_FAILED {
+		alloc_error = errno_error()
+		return
+	}
+	defer posix.munmap(copy_page, uint(PAGE_SIZE))
+
+	if with_undo {
+		for &slot, i in ([^]Undo_Slot)(copy_page)[:PAGE_SIZE / size_of(Undo_Slot)] {
+			address := start + uintptr(i) * size_of(Undo_Slot)
+			cell := uintptr(slot_cell(rawptr(address)))
+			slot = {adrp = adrp_x17(address, cell), ldr_undo = ldr_x16_x17(cell + offset_of(Slot_Cell, undo)), add = ADD_SP_X16, ldr = ldr_x16_x17(cell), br = BR_X16}
+		}
+	} else {
+		for &slot, i in ([^]Slot)(copy_page)[:PAGE_SIZE / size_of(Slot)] {
+			address := start + uintptr(i) * size_of(Slot)
+			cell := uintptr(slot_cell(rawptr(address)))
+			slot = {adrp = adrp_x17(address, cell), ldr = ldr_x16_x17(cell), br = BR_X16}
+		}
+	}
+	if !replace_pages(start, PAGE_SIZE, copy_page) {
+		alloc_error = code_error
+		return
+	}
+	slot_space_used += PAGE_SIZE
+	return {start, start + PAGE_SIZE}, true
+}
+
+slot_space_start :: proc "contextless" () -> uintptr {
+	return (uintptr(&slot_space) + PAGE_SIZE - 1) &~ (PAGE_SIZE - 1)
+}
+
+slot_cell :: proc "contextless" (trampoline: rawptr) -> ^Slot_Cell {
+	return (^Slot_Cell)(slot_cells + uintptr(trampoline) - slot_space_start())
+}
+
+adrp_x17 :: proc(site, target: uintptr) -> u32 {
+	pages := i64(target >> 12) - i64(site >> 12)
+	return transmute(u32)Page_Address{rd = 17, immlo = u32(pages), immhi = i32(pages >> 2), opcode = 0b10000, op = 1}
+}
+
+ldr_x16_x17 :: proc(target: uintptr) -> u32 {
+	return transmute(u32)Unsigned_Immediate{rd = 16, rn = 17, imm12 = u32(target & 0xFFF) >> 3, opcode = LDR_X_IMM}
 }
 
 write_trampoline_target :: proc "contextless" (trampoline, body: rawptr) {
-	trampoline_cell(trampoline)^ = body
+	slot_cell(trampoline).target = body
 }
 
 got_cell_for :: proc(name: string, address: rawptr) -> rawptr {
@@ -166,7 +210,7 @@ got_cell_for :: proc(name: string, address: rawptr) -> rawptr {
 		return nil
 	}
 	write_trampoline_target(slot, address)
-	return trampoline_cell(slot)
+	return &slot_cell(slot).target
 }
 
 site_word :: proc "contextless" (redirect_site: Redirect_Site) -> u32 {

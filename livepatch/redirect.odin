@@ -100,7 +100,7 @@ is_near :: proc(address: uintptr) -> bool {
 	return ok && address >= lo && address < hi
 }
 
-alloc_near :: proc(size: int, commit := true, reach := BRANCH_REACH, from := uintptr(0)) -> rawptr {
+alloc_near :: proc(size: int, commit := true, reach := BRANCH_REACH) -> rawptr {
 	lo, hi, ok := near_range(reach)
 	if !ok {
 		return nil
@@ -110,7 +110,7 @@ alloc_near :: proc(size: int, commit := true, reach := BRANCH_REACH, from := uin
 	rounded := mem.align_forward_uintptr(uintptr(size), GRANULE)
 	top := mem.align_forward_uintptr(exe_base() + exe_image_size(), GRANULE)
 	bottom := mem.align_backward_uintptr(exe_base(), GRANULE)
-	for offset := from; ; offset += STEP {
+	for offset := uintptr(0); ; offset += STEP {
 		tried := false
 		if above := top + offset; above + rounded <= hi {
 			tried = true

@@ -155,6 +155,11 @@ replace_code :: proc(start, size: uintptr, redirect_sites: []^Redirect_Site) -> 
 	for redirect_site in redirect_sites {
 		(^u32)(uintptr(code) + uintptr(redirect_site.site) - start)^ = site_word(redirect_site^)
 	}
+	return replace_pages(start, size, code)
+}
+
+// One remap: all or nothing
+replace_pages :: proc(start, size: uintptr, code: rawptr) -> bool {
 	if posix.mprotect(code, uint(size), PROT_RX) != .OK {
 		code_error = errno_error()
 		return false

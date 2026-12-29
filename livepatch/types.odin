@@ -75,7 +75,7 @@ Load_Error_Kind :: enum {
 	Exe_Path_Unknown,
 	Cannot_Write_File,
 	No_Near_Memory,       // no free address range near the exe for the DLL
-	No_Stub_Memory,       // no free address range near the exe for the redirect stubs
+	No_Stub_Memory,       // no free address range near the exe for the redirect stubs. macOS: more than 126MB of code, or all stubs are used
 	Cannot_Run_Linker,
 	Link_Failed,
 	Load_Library_Failed,
