@@ -296,6 +296,7 @@ install_stop_handler :: proc() -> bool {
 
 suspend_others :: proc() -> bool {
 	install_stop_handler() or_return
+	wait_for_handlers()
 	generation := stop.gen + 1
 	sync.atomic_store(&stop.count, 0)
 	sync.atomic_store(&stop.gen, generation)
@@ -311,6 +312,21 @@ suspend_others :: proc() -> bool {
 		wait_for_acks(pid, generation) or_return
 		if !added {
 			return true
+		}
+	}
+}
+
+// A thread in stop_handler blocks the signal, and must not look like a thread that blocks it itself
+wait_for_handlers :: proc() {
+	for entry in stop.entries[:stop.count] {
+		if entry.tid == 0 || entry.unpaused {
+			continue
+		}
+		for _ in 0 ..< STOP_WAIT_ATTEMPTS {
+			if !blocks_stop_signal(entry.tid) {
+				break
+			}
+			time.sleep(time.Millisecond)
 		}
 	}
 }
