@@ -160,8 +160,8 @@ write_trampoline_target :: proc "contextless" (trampoline, body: rawptr) {
 	trampoline_cell(trampoline)^ = body
 }
 
-got_cell_for :: proc(key: string, address: rawptr) -> rawptr {
-	slot := slot_for(key)
+got_cell_for :: proc(name: string, address: rawptr) -> rawptr {
+	slot := slot_for(.Got, name)
 	if slot == nil {
 		return nil
 	}

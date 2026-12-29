@@ -76,13 +76,12 @@ index_add :: proc(index: ^map[string]uintptr, ambiguous: ^map[string]bool, key: 
 	if key in ambiguous {
 		return
 	}
-	if old, found := index[key]; found {
-		if old != address {
-			old_key, _ := delete_key(index, key)
-			delete(old_key, allocator)
-			ambiguous[key] = true
-		}
-		return
+	stored_key, stored, just_inserted, _ := map_entry(index, key)
+	if just_inserted {
+		stored_key^, stored^ = strings.clone(key, allocator), address
+	} else if stored^ != address {
+		old_key, _ := delete_key(index, key)
+		delete(old_key, allocator)
+		ambiguous[key] = true
 	}
-	index[strings.clone(key, allocator)] = address
 }

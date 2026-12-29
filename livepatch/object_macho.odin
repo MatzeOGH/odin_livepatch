@@ -313,7 +313,7 @@ plan_fixup :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, addend:
 		}
 		page := relocation.type == ARM64_RELOC_GOT_LOAD_PAGE21
 		if !is_near(address) {
-			address = uintptr(got_cell_for(strings.concatenate({"\x00got:", name}, context.temp_allocator), rawptr(address)))
+			address = uintptr(got_cell_for(name, rawptr(address)))
 			if address == 0 {
 				return {}, false, name
 			}

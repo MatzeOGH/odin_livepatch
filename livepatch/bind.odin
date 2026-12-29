@@ -41,11 +41,15 @@ merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
 	merged.debug_cells = make(map[string]rawptr, context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
 
+	// Many objects have the same names
 	names := make([dynamic]string, context.temp_allocator)
+	listed := make(map[string]bool, context.temp_allocator)
 	for object in objects {
 		cursor := 0
 		for symbol in next_object_symbol(object, &cursor) {
-			append(&names, symbol.name)
+			if _, _, just_inserted, _ := map_entry(&listed, symbol.name); just_inserted {
+				append(&names, symbol.name)
+			}
 		}
 	}
 	merged.keys = static_keys_make(names[:])
@@ -74,15 +78,13 @@ merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
 					}
 					continue
 				}
-				// Do not redirect a procedure with internal linkage
 				if symbol.local {
 					continue
 				}
-				// A redirect needs REDIRECT_SIZE bytes for the jump, in code
 				if exe_address, found := exe_symbol_address(name, merged.keys); found && exe_holds_code(uintptr(exe_address)) && exe_room(exe_address) >= REDIRECT_SIZE {
 					merged.defs[name] = exe_address
 					append(&merged.redirects, Redirect{exe_address, nil, name})
-				} else if slot := slot_for(data_key(merged.keys, name)); slot != nil {
+				} else if slot := slot_for(.Procedure, data_key(merged.keys, name)); slot != nil {
 					merged.defs[name] = slot
 					append(&merged.slot_targets, Redirect{slot, nil, name})
 				}
@@ -117,7 +119,6 @@ merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
 	return
 }
 
-// Binds each external that no patch object defines
 resolve_externals :: proc(objects: []Loaded_Object, merged: ^Merged) -> Error {
 	near_refs: Near_References
 	have_near_refs := false
@@ -150,7 +151,7 @@ resolve_externals :: proc(objects: []Loaded_Object, merged: ^Merged) -> Error {
 				}
 
 				if needs_near_address(near_refs, name) {
-					slot := slot_for(strings.concatenate({"far:", name}, context.temp_allocator))
+					slot := slot_for(.Far, name)
 					if slot == nil {
 						return Unresolved_Symbol{error_text(name), error_text(filepath.base(object.path))}
 					}
@@ -164,7 +165,6 @@ resolve_externals :: proc(objects: []Loaded_Object, merged: ^Merged) -> Error {
 	return nil
 }
 
-// The alias `<prefix>N` of a name. The first use makes it.
 alias_in :: proc(aliases: ^map[string]string, prefix, name: string) -> string {
 	if alias, found := aliases[name]; found {
 		return alias

@@ -39,11 +39,11 @@ named_types :: proc(table: []^runtime.Type_Info) -> map[Type_Name][dynamic]^runt
 			continue
 		}
 		named := type_info.variant.(^runtime.Type_Info_Named) or_continue
-		name := Type_Name{named.pkg, named.name}
-		if name not_in by_name {
-			by_name[name] = make([dynamic]^runtime.Type_Info, context.temp_allocator)
+		_, types, just_inserted, _ := map_entry(&by_name, Type_Name{named.pkg, named.name})
+		if just_inserted {
+			types^ = make([dynamic]^runtime.Type_Info, context.temp_allocator)
 		}
-		append(&by_name[name], type_info)
+		append(types, type_info)
 	}
 	for _, &types in by_name {
 		slice.sort_by(types[:], proc(a, b: ^runtime.Type_Info) -> bool {

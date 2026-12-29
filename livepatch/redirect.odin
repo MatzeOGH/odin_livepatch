@@ -51,15 +51,26 @@ Plan_Result :: enum {
 	No_Memory,
 }
 
-slots: map[string]rawptr
+slots: map[Slot_Key]rawptr
 
-slot_for :: proc(name: string) -> rawptr {
-	if slot, found := slots[name]; found {
+Slot_Key :: struct {
+	kind: Slot_Kind,
+	name: string,
+}
+
+Slot_Kind :: enum {
+	Procedure, // a new procedure. The name is its stable key.
+	Far,       // an external that is out of branch reach
+	Got,       // the cell of a GOT load (macOS)
+}
+
+slot_for :: proc(kind: Slot_Kind, name: string) -> rawptr {
+	if slot, found := slots[{kind, name}]; found {
 		return slot
 	}
 	slot, ok := alloc_trampoline()
 	if ok {
-		slots[strings.clone(name)] = slot
+		slots[{kind, strings.clone(name)}] = slot
 	}
 	return slot
 }

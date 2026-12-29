@@ -115,9 +115,13 @@ local_name :: proc(locals: ^Local_Keys, name: string, segments: ^[dynamic]Segmen
 	return strings.concatenate({local_key(locals, name, segments[:]), name[slice.last(segments[:]).end:]}, context.temp_allocator)
 }
 
-Private_Files :: map[string]string // `<pkg>::<name>` -> its file, or "" when it must stay
+Private_Files :: map[Private_Name]string // -> its file, or "" when it must stay
 
-next_private :: proc(name: string, from: int) -> (at, name_start: int, id, file: string, ok: bool) {
+Private_Name :: struct {
+	pkg, name: string,
+}
+
+next_private :: proc(name: string, from: int) -> (at, name_start: int, id: Private_Name, file: string, ok: bool) {
 	open := strings.index(name[from:], "::[")
 	if open < 0 {
 		return
@@ -133,7 +137,7 @@ next_private :: proc(name: string, from: int) -> (at, name_start: int, id, file:
 	for pkg > 0 && is_ident_byte(name[pkg - 1]) {
 		pkg -= 1
 	}
-	id = strings.concatenate({name[pkg:at], "::", name[name_start:ident_end(name, name_start)]}, context.temp_allocator)
+	id = {name[pkg:at], name[name_start:ident_end(name, name_start)]}
 	return at, name_start, id, file, true
 }
 
@@ -190,7 +194,7 @@ static_keys_make :: proc(names: []string) -> Static_Keys {
 		for name in names {
 			sep := strings.index(name, "::")
 			if sep > 0 && !strings.has_prefix(name[sep:], "::[") {
-				if id := name[:ident_end(name, sep + 2)]; id in files {
+				if id := (Private_Name{name[:sep], name[sep + 2:ident_end(name, sep + 2)]}); id in files {
 					files[id] = ""
 				}
 			}
@@ -240,10 +244,10 @@ rank_of :: proc(offsets: []int, offset: int) -> (rank: int) {
 }
 
 add_offset :: proc(offsets_by_group: ^map[string][dynamic]int, group: string, offset: int) {
-	if group not_in offsets_by_group {
-		offsets_by_group[group] = make([dynamic]int, context.temp_allocator)
+	_, offsets, just_inserted, _ := map_entry(offsets_by_group, group)
+	if just_inserted {
+		offsets^ = make([dynamic]int, context.temp_allocator)
 	}
-	offsets := &offsets_by_group[group]
 	if !slice.contains(offsets[:], offset) {
 		append(offsets, offset)
 	}
