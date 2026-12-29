@@ -7,7 +7,7 @@ rem The compiler. Set ODIN if odin is not on PATH. patch() runs this script with
 rem environment of the demo, so the same value applies to each patch.
 if not defined ODIN set ODIN=odin
 
-set PKG=%~dp0
+set PKG=%~dp0.
 set EXE=%~dp0demo.exe
 
 rem patch() sets LIVEPATCH_DEBUGGER=0 when no debugger is attached. Then the patch needs no
