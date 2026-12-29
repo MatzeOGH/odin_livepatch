@@ -1,82 +1,83 @@
 #+build darwin arm64
-package livepatch
+package macos_unit
 
+import lp "../../livepatch"
 import "core:log"
 import "core:testing"
 
 @(test)
 test_macho_object :: proc(t: ^testing.T) {
-	merged: Merged
+	merged: lp.Merged
 	merged.externals = make(map[string]rawptr, context.temp_allocator)
 	merged.externals["test_external"] = rawptr(uintptr(0x1234_5678))
 	merged.externals["test_other"] = rawptr(uintptr(0x9_8765_4320))
-	data := absolute_symbols_object(&merged)
+	data := lp.absolute_symbols_object(&merged)
 	log.infof("absolute_symbols_object: %d bytes", len(data))
 
-	object, ok := parse_object("lp_abs.o", data)
+	object, ok := lp.parse_object("lp_abs.o", data)
 	testing.expect(t, ok, "the object parses")
 	if !ok {
 		return
 	}
-	testing.expect_value(t, object.view.header.filetype, MH_OBJECT)
+	testing.expect_value(t, object.view.header.filetype, lp.MH_OBJECT)
 	testing.expect_value(t, len(object.view.sections), 1)
 	testing.expect_value(t, len(object.view.symbols), 1 + len(merged.externals))
 
 	found := make(map[string]bool, context.temp_allocator)
 	cursor := 0
-	for symbol in next_object_symbol(object, &cursor) {
+	for symbol in lp.next_object_symbol(object, &cursor) {
 		log.infof("  next_object_symbol: %-20s kind=%v local=%v provides=%v size=%d", symbol.name, symbol.kind, symbol.local, symbol.provides, symbol.size)
 		found[symbol.name] = true
 		switch symbol.name {
-		case ENTRY_SYMBOL:
-			testing.expect_value(t, symbol.kind, Symbol_Kind.Code)
+		case lp.ENTRY_SYMBOL:
+			testing.expect_value(t, symbol.kind, lp.Symbol_Kind.Code)
 			testing.expect(t, symbol.provides, "the entry symbol is a definition")
 			testing.expect(t, !symbol.local, "the entry symbol is external")
 		case "test_external", "test_other":
-			testing.expect_value(t, symbol.kind, Symbol_Kind.Skipped) // absolute
+			testing.expect_value(t, symbol.kind, lp.Symbol_Kind.Skipped) // absolute
 		}
 	}
-	testing.expect(t, found[ENTRY_SYMBOL], "the object has the entry symbol")
+	testing.expect(t, found[lp.ENTRY_SYMBOL], "the object has the entry symbol")
 	testing.expect(t, found["test_external"], "the object has test_external")
 	testing.expect(t, found["test_other"], "the object has test_other")
 	for symbol in object.view.symbols {
-		name := macho_symbol_name(object.view, symbol)
+		name := lp.macho_symbol_name(object.view, symbol)
 		if want, is_external := merged.externals[name]; is_external {
-			testing.expect_value(t, symbol.n_type & N_TYPE, N_ABS)
+			testing.expect_value(t, symbol.n_type & lp.N_TYPE, lp.N_ABS)
 			testing.expect_value(t, symbol.n_value, u64(uintptr(want)))
 		}
 	}
-	testing.expect(t, object_max_image_size(object) > 0, "the object needs room in the image")
+	testing.expect(t, lp.object_max_image_size(object) > 0, "the object needs room in the image")
 }
 
 // A __DATA,__data section at address 0x100 with the given symbols, and a live address for `kept` names
 @(private = "file")
-test_rewrite :: proc(symbols: []Nlist_64, names: string, merged: ^Merged, object: ^Loaded_Object, section: ^Section_64) -> Macho_Rewrite {
+test_rewrite :: proc(symbols: []lp.Nlist_64, names: string, merged: ^lp.Merged, object: ^lp.Loaded_Object, section: ^lp.Section_64) -> lp.Macho_Rewrite {
 	copy(section.sectname[:], "__data")
 	copy(section.segname[:], "__DATA")
 	section.addr, section.size = 0x100, 0x100
-	object.view.sections = make([dynamic]^Section_64, context.temp_allocator)
+	object.view.sections = make([dynamic]^lp.Section_64, context.temp_allocator)
 	append(&object.view.sections, section)
 	object.view.symbols = symbols
 	object.view.string_table = transmute([]u8)names
-	object.fixups = make([dynamic]Fixup, context.temp_allocator)
+	object.fixups = make([dynamic]lp.Fixup, context.temp_allocator)
 	merged.defs = make(map[string]rawptr, context.temp_allocator)
-	return make_macho_rewrite(object, merged)
+	return lp.make_macho_rewrite(object, merged)
 }
 
 @(test)
 test_macho_outside_address :: proc(t: ^testing.T) {
 	// ltmp1 marks the start of the section, where _a is. l_x is private data between _a and _b.
 	names := "\x00ltmp1\x00_a\x00l_x\x00_b\x00"
-	symbols := []Nlist_64{
-		{n_strx = 1,  n_type = N_SECT, n_sect = 1, n_value = 0x100},
-		{n_strx = 7,  n_type = N_SECT, n_sect = 1, n_value = 0x100},
-		{n_strx = 10, n_type = N_SECT, n_sect = 1, n_value = 0x120},
-		{n_strx = 14, n_type = N_SECT, n_sect = 1, n_value = 0x140},
+	symbols := []lp.Nlist_64{
+		{n_strx = 1,  n_type = lp.N_SECT, n_sect = 1, n_value = 0x100},
+		{n_strx = 7,  n_type = lp.N_SECT, n_sect = 1, n_value = 0x100},
+		{n_strx = 10, n_type = lp.N_SECT, n_sect = 1, n_value = 0x120},
+		{n_strx = 14, n_type = lp.N_SECT, n_sect = 1, n_value = 0x140},
 	}
-	object: Loaded_Object
-	merged: Merged
-	section: Section_64
+	object: lp.Loaded_Object
+	merged: lp.Merged
+	section: lp.Section_64
 	rewrite := test_rewrite(symbols, names, &merged, &object, &section)
 	merged.defs["a"] = rawptr(uintptr(0x5000))
 	merged.defs["b"] = rawptr(uintptr(0x9000))
@@ -94,8 +95,8 @@ test_macho_outside_address :: proc(t: ^testing.T) {
 		{0, 0x20, 0, false},      // l_x, from ltmp1
 	}
 	for c in cases {
-		relocation := Relocation_Info{symbolnum = c.symbol, is_extern = true, type = .ARM64_RELOC_PAGE21}
-		address, _, found := outside_address(&rewrite, relocation, c.addend)
+		relocation := lp.Relocation_Info{symbolnum = c.symbol, is_extern = true, type = .ARM64_RELOC_PAGE21}
+		address, _, found := lp.outside_address(&rewrite, relocation, c.addend)
 		testing.expectf(t, found == c.found && address == c.want, "symbol %d + %d: got %x %v, want %x %v", c.symbol, c.addend, address, found, c.want, c.found)
 	}
 }
@@ -104,17 +105,17 @@ test_macho_outside_address :: proc(t: ^testing.T) {
 test_macho_marker_at_atom_start :: proc(t: ^testing.T) {
 	// _c is an alternate entry in the atom of _a. A marker at _c would split the atom.
 	names := "\x00_a\x00_c\x00"
-	symbols := []Nlist_64{
-		{n_strx = 1, n_type = N_SECT, n_sect = 1, n_value = 0x110},
-		{n_strx = 4, n_type = N_SECT, n_sect = 1, n_value = 0x120, n_desc = N_ALT_ENTRY},
+	symbols := []lp.Nlist_64{
+		{n_strx = 1, n_type = lp.N_SECT, n_sect = 1, n_value = 0x110},
+		{n_strx = 4, n_type = lp.N_SECT, n_sect = 1, n_value = 0x120, n_desc = lp.N_ALT_ENTRY},
 	}
-	object: Loaded_Object
-	merged: Merged
-	section: Section_64
+	object: lp.Loaded_Object
+	merged: lp.Merged
+	section: lp.Section_64
 	rewrite := test_rewrite(symbols, names, &merged, &object, &section)
-	add_fixup(&rewrite, 0, 0x28, {}) // in _c
-	add_fixup(&rewrite, 0, 0x10, {}) // the start of _a
-	add_fixup(&rewrite, 0, 0x08, {}) // before each symbol: the atom of the section start
+	lp.add_fixup(&rewrite, 0, 0x28, {}) // in _c
+	lp.add_fixup(&rewrite, 0, 0x10, {}) // the start of _a
+	lp.add_fixup(&rewrite, 0, 0x08, {}) // before each symbol: the atom of the section start
 	testing.expect_value(t, len(rewrite.markers), 2)
 	testing.expect_value(t, rewrite.markers[0].n_value, 0x110)
 	testing.expect_value(t, rewrite.markers[1].n_value, 0x100)
