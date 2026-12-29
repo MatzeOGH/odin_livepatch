@@ -300,7 +300,7 @@ make_dsym :: proc(module_path, stem: string) -> (dwarf: []byte, ok: bool) {
 
 // The module has its own copy of each kept variable, which the code does not use. The debug info
 // gives the address of that copy. This changes it to the live address, so lldb shows the live value.
-bind_debug_info :: proc(dwarf: []byte, module: Macho_View, merged: ^Merged) {
+bind_debug_info :: proc(dwarf: []byte, module: Macho_View, merged: Merged) {
 	live_addresses := make(map[u64]u64, context.temp_allocator) // address of the copy -> live address
 	for symbol in module.symbols {
 		section := macho_symbol_section(module, symbol)
@@ -435,7 +435,7 @@ find_ld64_lld :: proc() -> (path: string, ok: bool) {
 	return on_path("ld64.lld")
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object, merged: ^Merged) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
 	path := strings.concatenate({stem, ".macho"}, context.temp_allocator)
 	data, read_err := os.read_entire_file_from_path(path, context.temp_allocator)
 	if read_err != nil {

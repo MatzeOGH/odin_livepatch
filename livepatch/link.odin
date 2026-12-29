@@ -12,7 +12,7 @@ PATCH_MODULE_DIRNAME :: "livepatch_mod"
 
 Patch_Module :: map[string]uintptr
 
-link_and_load :: proc(output_dir: string, objects: []Loaded_Object, merged: ^Merged) -> (mod: Patch_Module, err: Error) {
+link_and_load :: proc(output_dir: string, objects: []Loaded_Object, merged: Merged) -> (mod: Patch_Module, err: Error) {
 	exe_dir, exe_err := os.get_executable_directory(context.temp_allocator)
 	if exe_err != nil {
 		return {}, Load_Failed{kind = .Exe_Path_Unknown}

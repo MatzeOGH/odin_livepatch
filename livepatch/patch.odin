@@ -11,7 +11,7 @@ MAX_ATTEMPTS :: 100
 code_error: os.Error // of the last failed write to the exe code
 
 // Returns false with no code change if the threads do not stop or a write fails.
-commit :: proc(merged: ^Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []Type_Change) -> (ok: bool) {
+commit :: proc(merged: Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []Type_Change) -> (ok: bool) {
 	code_error = nil
 	// Pointers into sites: nothing is added to it before this procedure returns
 	redirect_sites := make([]^Redirect_Site, len(merged.redirects), context.temp_allocator)

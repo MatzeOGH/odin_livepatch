@@ -15,7 +15,7 @@ is_rel32_reference :: proc "contextless" (relocation_type: Elf_Relocation_Type) 
 	return relocation_type == .R_X86_64_PLT32 || relocation_type == .R_X86_64_PC32
 }
 
-rewrite_tls_to_local_exec :: proc(rewrite: ^Elf_Rewrite, code: []byte, relocations: []Elf64_Rela, relocation_index: int) -> (ok: bool) {
+rewrite_tls_to_local_exec :: proc(rewrite: Elf_Rewrite, code: []byte, relocations: []Elf64_Rela, relocation_index: int) -> (ok: bool) {
 	relocation := &relocations[relocation_index]
 	relocation_type := relocation.info.type
 	symbol_index := int(relocation.info.symbol)

@@ -37,7 +37,7 @@ when LIVEPATCH {
 		defer virtual.arena_destroy(&arena)
 		context.temp_allocator = virtual.arena_allocator(&arena)
 		pending := prepare(build_script) or_return
-		return apply(&pending)
+		return apply(pending)
 	}
 
 	// Builds a patch on a worker thread
@@ -65,7 +65,7 @@ when LIVEPATCH {
 			return true, job.err
 		}
 		context.temp_allocator = virtual.arena_allocator(&job.arena)
-		return true, apply(&job.pending)
+		return true, apply(job.pending)
 	}
 
 	job: struct {
@@ -119,7 +119,7 @@ when LIVEPATCH {
 		}
 		resolve_externals(pending.objects, &pending.merged) or_return
 		// The patch does not run the startup code, so such a global would stay zero
-		if name := startup_initialized_global(pending.objects, &pending.merged); name != "" {
+		if name := startup_initialized_global(pending.objects, pending.merged); name != "" {
 			return pending, Global_Needs_Init{error_text(name)}
 		}
 		for &object in pending.objects {
@@ -134,10 +134,10 @@ when LIVEPATCH {
 		}
 		pending.bind_time = time.tick_since(phase_start)
 
-		prepare_redirects(&pending.merged) or_return
+		prepare_redirects(pending.merged) or_return
 
 		phase_start = time.tick_now()
-		pending.module = link_and_load(output_dir, pending.objects, &pending.merged) or_return
+		pending.module = link_and_load(output_dir, pending.objects, pending.merged) or_return
 		pending.link_time = time.tick_since(phase_start)
 
 		find_bodies(pending.merged.redirects[:], pending.module) or_return
@@ -163,10 +163,10 @@ when LIVEPATCH {
 		return nil
 	}
 
-	apply :: proc(pending: ^Pending) -> Error {
+	apply :: proc(pending: Pending) -> Error {
 		context.allocator = runtime.heap_allocator()
 		phase_start := time.tick_now()
-		if !commit(&pending.merged, find_hooks_in_exe(HOOK_PRE_SECTION), find_hooks_in_exe(HOOK_POST_SECTION), pending.changed) {
+		if !commit(pending.merged, find_hooks_in_exe(HOOK_PRE_SECTION), find_hooks_in_exe(HOOK_POST_SECTION), pending.changed) {
 			return Commit_Failed{os_error = code_error}
 		}
 		commit_time := time.tick_since(phase_start)
@@ -208,7 +208,7 @@ when LIVEPATCH {
 		return make_exe_writable()
 	}
 
-	report_timings :: proc(pending: ^Pending, commit_time: time.Duration) {
+	report_timings :: proc(pending: Pending, commit_time: time.Duration) {
 		when LIVEPATCH_TIMINGS {
 			ms :: proc(duration: time.Duration) -> f64 {
 				return time.duration_milliseconds(duration)

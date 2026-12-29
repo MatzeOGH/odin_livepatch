@@ -11,7 +11,7 @@ test_macho_object :: proc(t: ^testing.T) {
 	merged.externals = make(map[string]rawptr, context.temp_allocator)
 	merged.externals["test_external"] = rawptr(uintptr(0x1234_5678))
 	merged.externals["test_other"] = rawptr(uintptr(0x9_8765_4320))
-	data := lp.absolute_symbols_object(&merged)
+	data := lp.absolute_symbols_object(merged)
 	log.infof("absolute_symbols_object: %d bytes", len(data))
 
 	object, ok := lp.parse_object("lp_abs.o", data)
@@ -96,7 +96,7 @@ test_macho_outside_address :: proc(t: ^testing.T) {
 	}
 	for c in cases {
 		relocation := lp.Relocation_Info{symbolnum = c.symbol, is_extern = true, type = .ARM64_RELOC_PAGE21}
-		address, _, found := lp.outside_address(&rewrite, relocation, c.addend)
+		address, _, found := lp.outside_address(rewrite, relocation, c.addend)
 		testing.expectf(t, found == c.found && address == c.want, "symbol %d + %d: got %x %v, want %x %v", c.symbol, c.addend, address, found, c.want, c.found)
 	}
 }

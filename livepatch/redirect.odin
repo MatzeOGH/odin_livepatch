@@ -15,7 +15,7 @@ Redirect_Site :: struct {
 
 sites: map[rawptr]Redirect_Site // keyed by the exe entry
 
-call_target :: proc(merged: ^Merged, name: string) -> rawptr {
+call_target :: proc(merged: Merged, name: string) -> rawptr {
 	address := merged.defs[name]
 	if redirect_site, found := sites[address]; found {
 		return redirect_site.call
@@ -23,7 +23,7 @@ call_target :: proc(merged: ^Merged, name: string) -> rawptr {
 	return address // a slot, or a procedure without a redirect
 }
 
-prepare_redirects :: proc(merged: ^Merged) -> Error {
+prepare_redirects :: proc(merged: Merged) -> Error {
 	failed := make([dynamic]string, context.temp_allocator)
 	for redirect in merged.redirects {
 		if redirect.from in sites {

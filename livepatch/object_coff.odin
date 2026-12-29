@@ -84,7 +84,7 @@ needs_near_address :: proc(refs: Near_References, name: string) -> bool {
 	return true
 }
 
-absolute_symbols_object :: proc(merged: ^Merged) -> []byte {
+absolute_symbols_object :: proc(merged: Merged) -> []byte {
 	cell_count := len(merged.debug_cells)
 	symbol_count := len(merged.aliases) + len(merged.call_aliases) + len(merged.externals) + cell_count
 	string_table_size := 4
@@ -145,7 +145,7 @@ absolute_symbols_object :: proc(merged: ^Merged) -> []byte {
 	return out
 }
 
-startup_initialized_global :: proc(objects: []Loaded_Object, merged: ^Merged) -> string {
+startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged) -> string {
 	if len(merged.new_globals) == 0 {
 		return ""
 	}

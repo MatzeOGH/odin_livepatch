@@ -97,7 +97,7 @@ Near_References :: struct {
 	names: map[string]bool, // undefined names that some BRANCH26 reaches
 }
 
-startup_initialized_global :: proc(objects: []Loaded_Object, merged: ^Merged) -> string {
+startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged) -> string {
 	if len(merged.new_globals) == 0 {
 		return ""
 	}
@@ -256,7 +256,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 				continue
 			}
 
-			fixup, out_of_image, plan_failed := plan_fixup(&rewrite, relocation, pending, bytes)
+			fixup, out_of_image, plan_failed := plan_fixup(rewrite, relocation, pending, bytes)
 			if plan_failed != "" {
 				return nil, plan_failed
 			}
@@ -276,10 +276,10 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 		section.nreloc = u32(kept)
 	}
 
-	return with_markers(&rewrite)
+	return with_markers(rewrite)
 }
 
-plan_fixup :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, addend: i64, bytes: []byte) -> (fixup: Fixup, out_of_image: bool, failed: string) {
+plan_fixup :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: i64, bytes: []byte) -> (fixup: Fixup, out_of_image: bool, failed: string) {
 	view := rewrite.object.view
 	site := int(relocation.address)
 
@@ -351,7 +351,7 @@ plan_fixup :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, addend:
 	return
 }
 
-outside_address :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, addend: i64) -> (address: uintptr, name: string, ok: bool) {
+outside_address :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: i64) -> (address: uintptr, name: string, ok: bool) {
 	view := rewrite.object.view
 
 	if !relocation.is_extern {
@@ -413,7 +413,7 @@ outside_address :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, ad
 	return uintptr(i64(uintptr(live)) + target - i64(view.symbols[holding].n_value)), name, true
 }
 
-symbols_upto :: proc(rewrite: ^Macho_Rewrite, section_index: int, address: u64) -> []Section_Symbol {
+symbols_upto :: proc(rewrite: Macho_Rewrite, section_index: int, address: u64) -> []Section_Symbol {
 	list := rewrite.symbols_by_section[section_index][:]
 	end, _ := slice.binary_search_by(list, address, proc(entry: Section_Symbol, address: u64) -> slice.Ordering {
 		return entry.value <= address ? .Less : .Greater
@@ -423,7 +423,7 @@ symbols_upto :: proc(rewrite: ^Macho_Rewrite, section_index: int, address: u64) 
 
 // The symbol with a name at the nearest address up to `target`. Not ok when only temporaries are
 // there: that is private data, and the patch uses its own copy.
-holding_symbol :: proc(rewrite: ^Macho_Rewrite, section_index: int, target: i64) -> (symbol_index: int, ok: bool) {
+holding_symbol :: proc(rewrite: Macho_Rewrite, section_index: int, target: i64) -> (symbol_index: int, ok: bool) {
 	view := rewrite.object.view
 
 	if target < 0 {
@@ -444,7 +444,7 @@ holding_symbol :: proc(rewrite: ^Macho_Rewrite, section_index: int, target: i64)
 
 // The start of the atom that holds `address`. The linker can move each atom on its own, and an
 // atom starts at each symbol that is not an alternate entry.
-atom_start :: proc(rewrite: ^Macho_Rewrite, section_index: int, address: u64) -> u64 {
+atom_start :: proc(rewrite: Macho_Rewrite, section_index: int, address: u64) -> u64 {
 	view := rewrite.object.view
 	#reverse for entry in symbols_upto(rewrite, section_index, address) {
 		if view.symbols[entry.index].n_desc & N_ALT_ENTRY == 0 {
@@ -457,7 +457,7 @@ atom_start :: proc(rewrite: ^Macho_Rewrite, section_index: int, address: u64) ->
 add_fixup :: proc(rewrite: ^Macho_Rewrite, section_index: int, site: u64, fixup: Fixup) {
 	view := rewrite.object.view
 	address := view.sections[section_index].addr + site
-	start := atom_start(rewrite, section_index, address) // a marker inside an atom would split it
+	start := atom_start(rewrite^, section_index, address) // a marker inside an atom would split it
 	marker, found := rewrite.marker_at[{u64(section_index), start}]
 
 	if !found {
@@ -492,7 +492,7 @@ ldr_to_add :: proc(bytes: []byte, site: int) -> bool {
 	return false
 }
 
-with_markers :: proc(rewrite: ^Macho_Rewrite) -> (out: []byte, failed: string) {
+with_markers :: proc(rewrite: Macho_Rewrite) -> (out: []byte, failed: string) {
 	data := rewrite.object.data
 	view := rewrite.object.view
 	dynamic_symbol_table := view.dynamic_symbol_table
@@ -681,7 +681,7 @@ write_fixup :: proc(site: uintptr, fixup: Fixup, veneers: ^Module_Veneers) -> bo
 	return true
 }
 
-absolute_symbols_object :: proc(merged: ^Merged) -> []byte {
+absolute_symbols_object :: proc(merged: Merged) -> []byte {
 	symbol_count := 1 + len(merged.externals)
 	string_table_size := len(" \x00") + len(ENTRY_SYMBOL) + 2 // each name has '_' before it and a zero after it
 	for name in merged.externals {

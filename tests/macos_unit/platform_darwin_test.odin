@@ -98,14 +98,14 @@ test_commit_all_or_nothing :: proc(t: ^testing.T) {
 	lp.sites[too_far] = {site = too_far, call = too_far, trampoline = &bytes[3 * PAGE + 48]}
 	append(&merged.redirects, lp.Redirect{from = too_far, body = &new_body})
 
-	testing.expect(t, !lp.commit(&merged, nil, nil, nil), "the commit fails")
+	testing.expect(t, !lp.commit(merged, nil, nil, nil), "the commit fails")
 	testing.expect(t, lp.code_error != nil, "the error has a cause")
 	testing.expect(t, lp.trampoline_cell(lp.sites[entries[0]].trampoline)^ == &old_body, "the old jump keeps its target")
 	testing.expect(t, slice.equal(code, want), "the code is unchanged")
 	testing.expect(t, !lp.sites[entries[1]].written)
 
 	pop(&merged.redirects)
-	testing.expect(t, lp.commit(&merged, nil, nil, nil), "the next commit succeeds")
+	testing.expect(t, lp.commit(merged, nil, nil, nil), "the next commit succeeds")
 	testing.expect(t, lp.trampoline_cell(lp.sites[entries[0]].trampoline)^ == &new_body)
 	for entry in entries[1:] {
 		want[(uintptr(entry) - uintptr(memory)) / 4] = lp.site_word(lp.sites[entry])

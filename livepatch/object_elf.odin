@@ -76,7 +76,7 @@ next_object_symbol :: proc(object: Loaded_Object, cursor: ^int) -> (symbol: Obje
 }
 
 // Compiler helpers such as `__$cleanup_runtime_done` do not bind: the patch uses its own copy.
-section_binds_to_exe :: proc(view: Elf_View, section_index: int, merged: ^Merged) -> bool {
+section_binds_to_exe :: proc(view: Elf_View, section_index: int, merged: Merged) -> bool {
 	if !section_holds_variables(view, view.sections[section_index]) {
 		return false
 	}
@@ -97,7 +97,7 @@ section_holds_variables :: proc(view: Elf_View, section: Elf64_Shdr) -> bool {
 }
 
 // The first global that the patch adds and that a startup procedure sets, or ""
-startup_initialized_global :: proc(objects: []Loaded_Object, merged: ^Merged) -> string {
+startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged) -> string {
 	if len(merged.new_globals) == 0 {
 		return ""
 	}
@@ -224,7 +224,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 					hide_debug_thread_local(view, data, section_bytes, relocations, int(relocation.offset))
 				}
 			case .Thread_Local:
-				if allocated && !rewrite_tls_to_local_exec(&rewrite, section_bytes, relocations, relocation_index) {
+				if allocated && !rewrite_tls_to_local_exec(rewrite, section_bytes, relocations, relocation_index) {
 					name := elf_symbol_name(view, view.symbols[symbol_index])
 					return nil, name if name != "" else "<thread-local>"
 				}
@@ -234,7 +234,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 					// Odin gives each variable a named symbol. A reference through the section would
 					// bind to the copy in the patch, not to the exe variable.
 					section_index, defined := elf_symbol_section_index(view, symbol)
-					if allocated && defined && section_binds_to_exe(view, section_index, merged) {
+					if allocated && defined && section_binds_to_exe(view, section_index, merged^) {
 						return nil, elf_section_name(view, view.sections[section_index])
 					}
 					continue
@@ -288,7 +288,7 @@ add_alias_symbol :: proc(rewrite: ^Elf_Rewrite, alias: string) -> u32 {
 }
 
 // Odin gives each thread-local a named symbol. A section symbol has no name, so it is not found.
-thread_pointer_offset :: proc(rewrite: ^Elf_Rewrite, symbol_index: int, offset_in_symbol: i64) -> (offset: i32, ok: bool) {
+thread_pointer_offset :: proc(rewrite: Elf_Rewrite, symbol_index: int, offset_in_symbol: i64) -> (offset: i32, ok: bool) {
 	view := rewrite.object.view
 	symbol := view.symbols[symbol_index]
 	symbol_offset := exe_tls_offset(elf_symbol_name(view, symbol), rewrite.merged.keys) or_return
@@ -299,7 +299,7 @@ thread_pointer_offset :: proc(rewrite: ^Elf_Rewrite, symbol_index: int, offset_i
 	return i32(total), true
 }
 
-absolute_symbols_object :: proc(merged: ^Merged) -> []byte {
+absolute_symbols_object :: proc(merged: Merged) -> []byte {
 	SECTION_NAMES :: "\x00.strtab\x00.symtab\x00"
 	n_symbols := 1 + len(merged.aliases) + len(merged.call_aliases) + len(merged.externals)
 	string_table_size := len(SECTION_NAMES)
