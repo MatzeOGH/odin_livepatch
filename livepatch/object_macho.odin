@@ -549,7 +549,7 @@ with_markers :: proc(rewrite: Macho_Rewrite) -> (out: []byte, failed: string) {
 	return out, ""
 }
 
-// A branch out of the module that cannot reach its target goes through a veneer after the module.
+// A branch out of the module that cannot reach its target goes through a veneer before the module.
 Module_Veneer :: struct {
 	ldr, br: u32, // ldr x16, #8; br x16
 	target:  uintptr,
@@ -631,7 +631,7 @@ write_fixup :: proc(site: uintptr, fixup: Fixup, veneers: ^Module_Veneers) -> bo
 		if !branch_reaches(site, target) {
 			target = veneer_for(veneers, target)
 			if !branch_reaches(site, target) {
-				return false // ponytail: a module larger than 128MB cannot reach the veneers after it
+				return false // ponytail: a module with more than 128MB of code cannot reach the veneers before it
 			}
 		}
 		(^Branch)(site).imm26 = i32((i64(target) - i64(site)) >> 2)

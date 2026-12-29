@@ -401,13 +401,18 @@ run_linker :: proc(objects: []Loaded_Object, absolute_object_path, stem: string,
 
 	command := []string{linker, "-arch", "arm64", "-execute",
 		"-e", "_" + ENTRY_SYMBOL,
-		"-pagezero_size", fmt.tprintf("0x%x", base),
+		"-pagezero_size", fmt.tprintf("0x%x", base + veneer_room(objects)),
 		// Any version works: we load the image ourselves, and newer objects only cause a warning
 		"-platform_version", "macos", "11.0.0", "11.0.0",
 		"-o", out_path,
 		"-filelist", list_path,
 		"-no_fixup_chains"}
 	return run_linker_command(command)
+}
+
+// The module can be out of branch reach of the exe, so its far branches need veneers
+veneer_room :: proc(objects: []Loaded_Object) -> uintptr {
+	return mem.align_forward_uintptr(uintptr(far_branch_targets(objects)) * MODULE_VENEER_SIZE, PAGE_SIZE)
 }
 
 @(private = "file") found_linker: string
@@ -457,15 +462,13 @@ load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: [
 		start = min(start, mem.align_backward_uintptr(uintptr(segment.vmaddr), PAGE_SIZE))
 		end = max(end, mem.align_forward_uintptr(uintptr(segment.vmaddr + segment.vmsize), PAGE_SIZE))
 	}
-	// The module can be out of branch reach of the exe, so its far branches need veneers
-	veneers := Module_Veneers{next = end, at = make(map[uintptr]uintptr, context.temp_allocator)}
-	veneer_size := mem.align_forward_int(far_branch_targets(objects) * MODULE_VENEER_SIZE, int(PAGE_SIZE))
-	used_end := end + uintptr(veneer_size)
+	// The veneers are before the module, next to its code: its data can be large
+	veneers := Module_Veneers{next = base, at = make(map[uintptr]uintptr, context.temp_allocator)}
 	reserved_end := mem.align_forward_uintptr(base + uintptr(reserved), PAGE_SIZE)
-	if start != base || end <= start || used_end > reserved_end {
+	if start != base + veneer_room(objects) || end <= start || end > reserved_end {
 		return {}, Load_Failed{kind = .Wrong_Load_Base}
 	}
-	if posix.mprotect(rawptr(start), uint(used_end - start), PROT_RW) != .OK {
+	if posix.mprotect(rawptr(base), uint(end - base), PROT_RW) != .OK {
 		return {}, Load_Failed{kind = .Load_Library_Failed, os_error = errno_error()}
 	}
 	for segment in view.segments {
@@ -500,11 +503,11 @@ load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: [
 			sys_icache_invalidate(rawptr(segment_start), uint(segment_end - segment_start))
 		}
 	}
-	if veneer_size > 0 && !make_executable(rawptr(end), veneer_size) {
+	if start > base && !make_executable(rawptr(base), int(start - base)) {
 		return {}, Load_Failed{kind = .Load_Library_Failed, os_error = last_alloc_error()}
 	}
-	if used_end < reserved_end {
-		page_free(rawptr(used_end), int(reserved_end - used_end))
+	if end < reserved_end {
+		page_free(rawptr(end), int(reserved_end - end))
 	}
 	if debugger_attached() {
 		// Kept on the heap: the debugger reads it from memory
