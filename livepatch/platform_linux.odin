@@ -164,8 +164,7 @@ make_exe_writable :: proc() -> Error {
 	return nil
 }
 
-mapped_sizes: map[uintptr]int
-alloc_error:  linux.Errno
+alloc_error: linux.Errno
 
 page_alloc_at :: proc(address: uintptr, size: int, commit: bool) -> rawptr {
 	protection := linux.Mem_Protection{}
@@ -186,7 +185,6 @@ page_alloc_at :: proc(address: uintptr, size: int, commit: bool) -> rawptr {
 		linux.munmap(mem, uint(size))
 		return nil
 	}
-	mapped_sizes[address] = size
 	return mem
 }
 
@@ -197,11 +195,8 @@ last_alloc_error :: proc() -> os.Error {
 	return os.Platform_Error(alloc_error)
 }
 
-page_free :: proc(mem: rawptr) {
-	if size, found := mapped_sizes[uintptr(mem)]; found {
-		linux.munmap(mem, uint(size))
-		delete_key(&mapped_sizes, uintptr(mem))
-	}
+page_free :: proc(mem: rawptr, size: int) {
+	linux.munmap(mem, uint(size))
 }
 
 commit_at :: proc(start: uintptr, size: int) -> bool {

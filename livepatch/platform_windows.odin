@@ -100,8 +100,8 @@ last_alloc_error :: proc() -> os.Error {
 	return os.Platform_Error(win.GetLastError())
 }
 
-// Frees a whole allocation from page_alloc_at
-page_free :: proc(mem: rawptr) {
+// Only the other systems need `size`
+page_free :: proc(mem: rawptr, size: int) {
 	win.VirtualFree(mem, 0, win.MEM_RELEASE)
 }
 

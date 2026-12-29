@@ -29,7 +29,7 @@ mirror_init :: proc() {
 	end := base + size - MIRROR_DELTA + 16
 	mirror := page_alloc_at(start, int(end - start), commit = true)
 	if mirror != nil && mirror != rawptr(start) {
-		page_free(mirror)
+		page_free(mirror, int(end - start))
 		mirror = nil
 	}
 	mirror_ok = mirror != nil

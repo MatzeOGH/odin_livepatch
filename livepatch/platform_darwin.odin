@@ -172,8 +172,7 @@ replace_code :: proc(start, size: uintptr, redirect_sites: []^Redirect_Site) -> 
 	return true
 }
 
-mapped_sizes: map[uintptr]int
-alloc_error:  os.Error
+alloc_error: os.Error
 
 page_alloc_at :: proc(address: uintptr, size: int, commit: bool) -> rawptr {
 	protection := commit ? PROT_RW : posix.PROT_NONE
@@ -186,7 +185,6 @@ page_alloc_at :: proc(address: uintptr, size: int, commit: bool) -> rawptr {
 		posix.munmap(memory, uint(size))
 		return nil
 	}
-	mapped_sizes[address] = size
 	return memory
 }
 
@@ -194,11 +192,8 @@ last_alloc_error :: proc() -> os.Error {
 	return alloc_error
 }
 
-page_free :: proc(memory: rawptr) {
-	if size, found := mapped_sizes[uintptr(memory)]; found {
-		posix.munmap(memory, uint(size))
-		delete_key(&mapped_sizes, uintptr(memory))
-	}
+page_free :: proc(memory: rawptr, size: int) {
+	posix.munmap(memory, uint(size))
 }
 
 make_executable :: proc(memory: rawptr, size: int) -> bool {
@@ -466,14 +461,16 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object,
 	if memory == nil {
 		return {}, Load_Failed{kind = .Wrong_Load_Base, os_error = last_alloc_error()}
 	}
-	veneer_block: rawptr
 	defer if err != nil {
-		page_free(memory)
-		page_free(veneer_block) // no-op when nil
+		page_free(memory, int(end - start))
 	}
 	// The module can be out of branch reach of the exe, so its far branches need veneers
 	veneers := Module_Veneers{at = make(map[uintptr]uintptr, context.temp_allocator)}
 	veneer_size := mem.align_forward_int(far_branch_targets(objects) * MODULE_VENEER_SIZE, int(PAGE_SIZE))
+	veneer_block: rawptr
+	defer if err != nil && veneer_block != nil {
+		page_free(veneer_block, veneer_size)
+	}
 	if veneer_size > 0 {
 		veneer_block = page_alloc_at(end, veneer_size, commit = true)
 		if veneer_block == nil {

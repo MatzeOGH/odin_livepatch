@@ -34,14 +34,13 @@ link_and_load :: proc(output_dir: string, objects: []Loaded_Object, merged: ^Mer
 		size += object_max_image_size(object)
 	}
 
-	// reserv space near exe
 	reserve := alloc_module(size)
 	if reserve == nil {
 		return {}, Load_Failed{kind = .No_Near_Memory, os_error = last_alloc_error()}
 	}
 	base := uintptr(reserve)
 	link_err := run_linker(objects, absolute_object_path, stem, base)
-	page_free(reserve)
+	page_free(reserve, size)
 	if link_err != nil {
 		return {}, link_err
 	}

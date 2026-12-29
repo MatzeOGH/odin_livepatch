@@ -128,7 +128,7 @@ alloc_undo_trampoline :: proc(undo: u32) -> (trampoline: rawptr, ok: bool) {
 	}
 	(^Undo_Veneer)(memory)^ = {undo, LDR_X16_UNDO, BR_X16}
 	if !make_executable(memory, int(PAGE_SIZE)) {
-		page_free(memory)
+		page_free(memory, 2 * int(PAGE_SIZE))
 		return
 	}
 	return memory, true
@@ -142,7 +142,7 @@ alloc_trampoline :: proc() -> (trampoline: rawptr, ok: bool) {
 		}
 		slice.fill(([^]Veneer)(memory)[:VENEERS_PER_BLOCK], Veneer{LDR_X16_TARGET, BR_X16})
 		if !make_executable(memory, int(PAGE_SIZE)) {
-			page_free(memory)
+			page_free(memory, 2 * int(PAGE_SIZE))
 			return
 		}
 		trampoline_block, trampoline_used = memory, 0
