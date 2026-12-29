@@ -94,10 +94,6 @@ keeps_relocations :: proc(section: ^Section_64) -> bool {
 	       fixed_name(&section.sectname) == "__eh_frame" || macho_is_thread_local(section)
 }
 
-Near_References :: struct {
-	names: map[string]bool, // undefined names that some BRANCH26 reaches
-}
-
 startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged) -> string {
 	if len(merged.new_globals) == 0 {
 		return ""
@@ -131,28 +127,15 @@ startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged) -> 
 	return ""
 }
 
-find_near_references :: proc(objects: []Loaded_Object) -> (refs: Near_References) {
-	refs.names = make(map[string]bool, context.temp_allocator)
-	for object in objects {
-		view := object.view
-		for section in view.sections {
-			relocations := macho_section_relocations(object.data, section) or_continue
-			for relocation in relocations {
-				if relocation.type != .ARM64_RELOC_BRANCH26 || !relocation.is_extern {
-					continue
-				}
-				symbol_index := int(relocation.symbolnum)
-				if symbol_index < len(view.symbols) && view.symbols[symbol_index].n_type & N_TYPE == N_UNDF {
-					refs.names[macho_symbol_name(view, view.symbols[symbol_index])] = true
-				}
-			}
-		}
-	}
-	return
+// Not relevant for macOS: a branch of a module that does not reach its target goes through a veneer
+Near_References :: struct {}
+
+find_near_references :: proc(objects: []Loaded_Object) -> Near_References {
+	return {}
 }
 
 needs_near_address :: proc(refs: Near_References, name: string) -> bool {
-	return name in refs.names
+	return false
 }
 
 Fixup :: struct {
