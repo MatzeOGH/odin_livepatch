@@ -1,21 +1,20 @@
 #+build linux amd64
 package livepatch
 
-classify_relocation :: proc "contextless" (relocation_type: u32) -> Relocation_Class {
-	switch relocation_type {
-	case R_X86_64_NONE, R_X86_64_DTPOFF64, R_X86_64_DTPMOD64, R_X86_64_TPOFF64:
+classify_relocation :: proc "contextless" (relocation_type: Elf_Relocation_Type) -> Relocation_Class {
+	#partial switch relocation_type {
+	case .R_X86_64_NONE, .R_X86_64_DTPOFF64, .R_X86_64_DTPMOD64, .R_X86_64_TPOFF64:
 		return .Ignored
-	case R_X86_64_GOTTPOFF, R_X86_64_TLSGD, R_X86_64_TLSLD, R_X86_64_DTPOFF32, R_X86_64_TPOFF32:
+	case .R_X86_64_GOTTPOFF, .R_X86_64_TLSGD, .R_X86_64_TLSLD, .R_X86_64_DTPOFF32, .R_X86_64_TPOFF32:
 		return .Thread_Local
 	}
 	return .Other
 }
 
-is_rel32_reference :: proc "contextless" (relocation_type: u32) -> bool {
-	return relocation_type == R_X86_64_PLT32 || relocation_type == R_X86_64_PC32
+is_rel32_reference :: proc "contextless" (relocation_type: Elf_Relocation_Type) -> bool {
+	return relocation_type == .R_X86_64_PLT32 || relocation_type == .R_X86_64_PC32
 }
 
-// Rewrites the thread-local access at relocations[relocation_index] to local-exec
 rewrite_tls_to_local_exec :: proc(rewrite: ^Elf_Rewrite, code: []byte, relocations: []Elf64_Rela, relocation_index: int) -> (ok: bool) {
 	relocation := &relocations[relocation_index]
 	relocation_type := relocation.info.type
@@ -26,15 +25,15 @@ rewrite_tls_to_local_exec :: proc(rewrite: ^Elf_Rewrite, code: []byte, relocatio
 	drop_tls_get_addr_call :: proc(relocations: []Elf64_Rela, relocation_index: int, call_site: int) -> bool {
 		for later in relocation_index + 1 ..< len(relocations) {
 			if int(relocations[later].offset) == call_site {
-				relocations[later].info = Elf_Rela_Info{type = R_X86_64_NONE}
+				relocations[later].info = Elf_Rela_Info{type = .R_X86_64_NONE}
 				return true
 			}
 		}
 		return false
 	}
 
-	switch relocation_type {
-	case R_X86_64_GOTTPOFF:
+	#partial switch relocation_type {
+	case .R_X86_64_GOTTPOFF:
 		// mov/add reg, [rip+x@gottpoff]  ->  mov/add reg, imm32
 		if site < 3 || site + 4 > len(code) {
 			return
@@ -55,7 +54,7 @@ rewrite_tls_to_local_exec :: proc(rewrite: ^Elf_Rewrite, code: []byte, relocatio
 		modrm^ = 0xC0 | (modrm^ >> 3) & 7
 		(^i32)(&code[site])^ = tp_offset
 
-	case R_X86_64_TLSGD:
+	case .R_X86_64_TLSGD:
 		// lea rdi, [rip+x@tlsgd]; call __tls_get_addr  ->  mov rax, fs:0; lea rax, [rax+x@tpoff]
 		// The call is `call __tls_get_addr@PLT` (66 66 48 e8), or, from LLVM 20 on,
 		// `call *__tls_get_addr@GOTPCREL(%rip)` (66 48 ff 15). Both are 16 bytes with the lea.
@@ -70,7 +69,7 @@ rewrite_tls_to_local_exec :: proc(rewrite: ^Elf_Rewrite, code: []byte, relocatio
 		copy(code[site - 4:], "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x8d\x80")
 		(^i32)(&code[site + 8])^ = tp_offset
 
-	case R_X86_64_TLSLD:
+	case .R_X86_64_TLSLD:
 		// lea rdi, [rip+x@tlsld]; call __tls_get_addr  ->  mov rax, fs:0
 		// With `call *__tls_get_addr@GOTPCREL(%rip)` (ff 15) the sequence is a byte longer.
 		if site < 3 || site + 9 > len(code) || string(code[site - 3:site]) != "\x48\x8d\x3d" {
@@ -87,7 +86,7 @@ rewrite_tls_to_local_exec :: proc(rewrite: ^Elf_Rewrite, code: []byte, relocatio
 			return
 		}
 
-	case R_X86_64_DTPOFF32, R_X86_64_TPOFF32:
+	case .R_X86_64_DTPOFF32, .R_X86_64_TPOFF32:
 		// After the TLSLD rewrite, rax is the thread pointer, so x@dtpoff becomes x@tpoff.
 		if site + 4 > len(code) {
 			return
@@ -95,6 +94,6 @@ rewrite_tls_to_local_exec :: proc(rewrite: ^Elf_Rewrite, code: []byte, relocatio
 		tp_offset := thread_pointer_offset(rewrite, symbol_index, relocation.addend) or_return
 		(^i32)(&code[site])^ = tp_offset
 	}
-	relocation.info = Elf_Rela_Info{type = R_X86_64_NONE}
+	relocation.info = Elf_Rela_Info{type = .R_X86_64_NONE}
 	return true
 }

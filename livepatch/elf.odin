@@ -66,8 +66,8 @@ Elf_Symbol_Info :: bit_field u8 {
 }
 
 Elf_Rela_Info :: bit_field u64 {
-	type:   u32 | 32,
-	symbol: u32 | 32,
+	type:   Elf_Relocation_Type | 32,
+	symbol: u32                 | 32,
 }
 
 ET_REL  :: 1
@@ -111,25 +111,27 @@ PF_X :: 0x1
 PF_W :: 0x2
 PF_R :: 0x4
 
-R_X86_64_NONE          :: 0
-R_X86_64_64            :: 1
-R_X86_64_PC32          :: 2
-R_X86_64_GOT32         :: 3
-R_X86_64_PLT32         :: 4
-R_X86_64_GOTPCREL      :: 9
-R_X86_64_32            :: 10
-R_X86_64_32S           :: 11
-R_X86_64_DTPMOD64      :: 16
-R_X86_64_DTPOFF64      :: 17
-R_X86_64_TPOFF64       :: 18
-R_X86_64_TLSGD         :: 19
-R_X86_64_TLSLD         :: 20
-R_X86_64_DTPOFF32      :: 21
-R_X86_64_GOTTPOFF      :: 22
-R_X86_64_TPOFF32       :: 23
-R_X86_64_PC64          :: 24
-R_X86_64_GOTPCRELX     :: 41
-R_X86_64_REX_GOTPCRELX :: 42
+Elf_Relocation_Type :: enum u32 {
+	R_X86_64_NONE          = 0,
+	R_X86_64_64            = 1,
+	R_X86_64_PC32          = 2,
+	R_X86_64_GOT32         = 3,
+	R_X86_64_PLT32         = 4,
+	R_X86_64_GOTPCREL      = 9,
+	R_X86_64_32            = 10,
+	R_X86_64_32S           = 11,
+	R_X86_64_DTPMOD64      = 16,
+	R_X86_64_DTPOFF64      = 17,
+	R_X86_64_TPOFF64       = 18,
+	R_X86_64_TLSGD         = 19,
+	R_X86_64_TLSLD         = 20,
+	R_X86_64_DTPOFF32      = 21,
+	R_X86_64_GOTTPOFF      = 22,
+	R_X86_64_TPOFF32       = 23,
+	R_X86_64_PC64          = 24,
+	R_X86_64_GOTPCRELX     = 41,
+	R_X86_64_REX_GOTPCRELX = 42,
+}
 
 Elf_View :: struct {
 	header:             ^Elf64_Ehdr,
@@ -192,7 +194,6 @@ elf_section_bytes :: proc "contextless" (data: []byte, section: Elf64_Shdr) -> (
 	return data[start:][:size], true
 }
 
-// The relocations of an SHT_RELA section
 elf_section_relocations :: proc "contextless" (data: []byte, section: Elf64_Shdr) -> (relocations: []Elf64_Rela, ok: bool) {
 	bytes := elf_section_bytes(data, section) or_return
 	if len(bytes) % size_of(Elf64_Rela) != 0 {
@@ -250,7 +251,6 @@ read_elf_symbols :: proc(view: Elf_View, bias: uintptr, stable_keys := true, all
 	for symbol in view.symbols {
 		section_index := elf_symbol_section_index(view, symbol) or_continue
 		if view.sections[section_index].flags & SHF_ALLOC == 0 {
-			// Not in memory
 			continue
 		}
 		symbol_type := symbol.info.type

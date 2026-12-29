@@ -94,7 +94,7 @@ test_macho_outside_address :: proc(t: ^testing.T) {
 		{0, 0x20, 0, false},      // l_x, from ltmp1
 	}
 	for c in cases {
-		relocation := Relocation_Info{symbolnum = c.symbol, is_extern = true, type = ARM64_RELOC_PAGE21}
+		relocation := Relocation_Info{symbolnum = c.symbol, is_extern = true, type = .ARM64_RELOC_PAGE21}
 		address, _, found := outside_address(&rewrite, relocation, c.addend)
 		testing.expectf(t, found == c.found && address == c.want, "symbol %d + %d: got %x %v, want %x %v", c.symbol, c.addend, address, found, c.want, c.found)
 	}

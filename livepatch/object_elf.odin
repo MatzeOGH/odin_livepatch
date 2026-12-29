@@ -220,7 +220,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 			}
 			switch classify_relocation(relocation_type) {
 			case .Ignored:
-				if !allocated && relocation_type == R_X86_64_DTPOFF64 {
+				if !allocated && relocation_type == .R_X86_64_DTPOFF64 {
 					hide_debug_thread_local(view, data, section_bytes, relocations, int(relocation.offset))
 				}
 			case .Thread_Local:
@@ -244,7 +244,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 					continue
 				}
 				// A call or a tail jmp goes to the trampoline. A reference to the address stays on the exe entry.
-				is_call := in_code && relocation_type == R_X86_64_PLT32
+				is_call := in_code && relocation_type == .R_X86_64_PLT32
 				alias_index := &binding.call_alias if is_call else &binding.alias
 				if alias_index^ == 0 {
 					name := elf_symbol_name(view, symbol)

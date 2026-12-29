@@ -137,7 +137,7 @@ find_near_references :: proc(objects: []Loaded_Object) -> (refs: Near_References
 		for section in view.sections {
 			relocations := macho_section_relocations(object.data, section) or_continue
 			for relocation in relocations {
-				if relocation.type != ARM64_RELOC_BRANCH26 || !relocation.is_extern {
+				if relocation.type != .ARM64_RELOC_BRANCH26 || !relocation.is_extern {
 					continue
 				}
 				symbol_index := int(relocation.symbolnum)
@@ -233,7 +233,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 
 		for relocation_index := 0; relocation_index < len(relocations); relocation_index += 1 {
 			relocation := relocations[relocation_index]
-			if relocation.type == ARM64_RELOC_ADDEND {
+			if relocation.type == .ARM64_RELOC_ADDEND {
 				addend = i64(i32(relocation.symbolnum << 8) >> 8) // 24-bit, sign extended
 				relocations[kept] = relocation
 				has_addend = true
@@ -244,7 +244,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 			pending, had_addend := addend, has_addend
 			addend, has_addend = 0, false
 
-			if relocation.type == ARM64_RELOC_SUBTRACTOR {
+			if relocation.type == .ARM64_RELOC_SUBTRACTOR {
 				// With the UNSIGNED after it: a difference inside the module
 				relocations[kept] = relocation
 				kept += 1
@@ -287,8 +287,8 @@ plan_fixup :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, addend:
 		return {}, false, "<relocation out of bounds>"
 	}
 
-	switch relocation.type {
-	case ARM64_RELOC_TLVP_LOAD_PAGE21, ARM64_RELOC_TLVP_LOAD_PAGEOFF12:
+	#partial switch relocation.type {
+	case .ARM64_RELOC_TLVP_LOAD_PAGE21, .ARM64_RELOC_TLVP_LOAD_PAGEOFF12:
 		// ldr of the descriptor pointer becomes add, the thunk then uses the descriptor of the exe
 		symbol_index := int(relocation.symbolnum)
 		if !relocation.is_extern || symbol_index >= len(view.symbols) {
@@ -297,7 +297,7 @@ plan_fixup :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, addend:
 
 		name := macho_symbol_name(view, view.symbols[symbol_index])
 		descriptor, found := exe_tls_descriptor(name, rewrite.merged.keys)
-		page := relocation.type == ARM64_RELOC_TLVP_LOAD_PAGE21
+		page := relocation.type == .ARM64_RELOC_TLVP_LOAD_PAGE21
 
 		if !found || (!page && !ldr_to_add(bytes, site)) {
 			return {}, false, name
@@ -305,13 +305,13 @@ plan_fixup :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, addend:
 
 		return {kind = page ? .Page21 : .Pageoff12, target = descriptor, name = name}, true, ""
 
-	case ARM64_RELOC_GOT_LOAD_PAGE21, ARM64_RELOC_GOT_LOAD_PAGEOFF12:
+	case .ARM64_RELOC_GOT_LOAD_PAGE21, .ARM64_RELOC_GOT_LOAD_PAGEOFF12:
 		// Near: ldr becomes add. Past the 4GB of ADRP the shared cache, ldr from a near cell
 		address, name, found := outside_address(rewrite, relocation, 0)
 		if !found {
 			return
 		}
-		page := relocation.type == ARM64_RELOC_GOT_LOAD_PAGE21
+		page := relocation.type == .ARM64_RELOC_GOT_LOAD_PAGE21
 		if !is_near(address) {
 			address = uintptr(got_cell_for(name, rawptr(address)))
 			if address == 0 {
@@ -322,17 +322,17 @@ plan_fixup :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, addend:
 		}
 		return {kind = page ? .Page21 : .Pageoff12, target = address, name = name}, true, ""
 
-	case ARM64_RELOC_BRANCH26:
+	case .ARM64_RELOC_BRANCH26:
 		fixup.kind = .Branch26
 		fixup.target, fixup.name, out_of_image = outside_address(rewrite, relocation, addend)
-	case ARM64_RELOC_PAGE21:
+	case .ARM64_RELOC_PAGE21:
 		fixup.kind = .Page21
 		fixup.target, fixup.name, out_of_image = outside_address(rewrite, relocation, addend)
-	case ARM64_RELOC_PAGEOFF12:
+	case .ARM64_RELOC_PAGEOFF12:
 		fixup.kind = .Pageoff12
 		fixup.target, fixup.name, out_of_image = outside_address(rewrite, relocation, addend)
 
-	case ARM64_RELOC_UNSIGNED:
+	case .ARM64_RELOC_UNSIGNED:
 		if relocation.length != 3 || site + 8 > len(bytes) {
 			if _, name, outside := outside_address(rewrite, relocation, 0); outside {
 				return {}, false, name
@@ -343,7 +343,7 @@ plan_fixup :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, addend:
 		fixup.kind = .Pointer64
 		fixup.target, fixup.name, out_of_image = outside_address(rewrite, relocation, (^i64)(&bytes[site])^)
 
-	case ARM64_RELOC_POINTER_TO_GOT:
+	case .ARM64_RELOC_POINTER_TO_GOT:
 		if _, name, outside := outside_address(rewrite, relocation, 0); outside {
 			return {}, false, name // only in unwind info, which keeps its relocations
 		}
@@ -356,7 +356,7 @@ outside_address :: proc(rewrite: ^Macho_Rewrite, relocation: Relocation_Info, ad
 
 	if !relocation.is_extern {
 		section := int(relocation.symbolnum)
-		if relocation.type != ARM64_RELOC_UNSIGNED || section < 1 || section > len(view.sections) || !section_holds_variables(view.sections[section - 1]) {
+		if relocation.type != .ARM64_RELOC_UNSIGNED || section < 1 || section > len(view.sections) || !section_holds_variables(view.sections[section - 1]) {
 			return
 		}
 
@@ -508,7 +508,7 @@ with_markers :: proc(rewrite: ^Macho_Rewrite) -> (out: []byte, failed: string) {
 		for section in view.sections {
 			relocations := macho_section_relocations(data, section) or_continue
 			for &relocation in relocations {
-				if relocation.is_extern && relocation.type != ARM64_RELOC_ADDEND && int(relocation.symbolnum) >= local_count {
+				if relocation.is_extern && relocation.type != .ARM64_RELOC_ADDEND && int(relocation.symbolnum) >= local_count {
 					relocation.symbolnum += new_marker_count
 				}
 			}

@@ -102,7 +102,7 @@ Relocation_Info :: bit_field u64 {
 	pcrel:     bool | 1,
 	length:    u32  | 2,
 	is_extern: bool | 1,
-	type:      u32  | 4,
+	type:      Macho_Relocation_Type | 4,
 }
 
 MH_MAGIC_64 :: 0xFEED_FACF
@@ -151,17 +151,19 @@ VM_PROT_READ    :: 0x1
 VM_PROT_WRITE   :: 0x2
 VM_PROT_EXECUTE :: 0x4
 
-ARM64_RELOC_UNSIGNED            :: 0
-ARM64_RELOC_SUBTRACTOR          :: 1
-ARM64_RELOC_BRANCH26            :: 2
-ARM64_RELOC_PAGE21              :: 3
-ARM64_RELOC_PAGEOFF12           :: 4
-ARM64_RELOC_GOT_LOAD_PAGE21     :: 5
-ARM64_RELOC_GOT_LOAD_PAGEOFF12  :: 6
-ARM64_RELOC_POINTER_TO_GOT      :: 7
-ARM64_RELOC_TLVP_LOAD_PAGE21    :: 8
-ARM64_RELOC_TLVP_LOAD_PAGEOFF12 :: 9
-ARM64_RELOC_ADDEND              :: 10
+Macho_Relocation_Type :: enum u32 {
+	ARM64_RELOC_UNSIGNED            = 0,
+	ARM64_RELOC_SUBTRACTOR          = 1,
+	ARM64_RELOC_BRANCH26            = 2,
+	ARM64_RELOC_PAGE21              = 3,
+	ARM64_RELOC_PAGEOFF12           = 4,
+	ARM64_RELOC_GOT_LOAD_PAGE21     = 5,
+	ARM64_RELOC_GOT_LOAD_PAGEOFF12  = 6,
+	ARM64_RELOC_POINTER_TO_GOT      = 7,
+	ARM64_RELOC_TLVP_LOAD_PAGE21    = 8,
+	ARM64_RELOC_TLVP_LOAD_PAGEOFF12 = 9,
+	ARM64_RELOC_ADDEND              = 10,
+}
 
 Macho_View :: struct {
 	header:               ^Mach_Header_64,
