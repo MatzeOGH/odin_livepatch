@@ -92,12 +92,12 @@ cdb is in the Debugging Tools for Windows, a feature of the Windows SDK.
 
 ## CI
 
-The workflow uses the latest release of Odin, not Odin master.
+The workflow builds Odin master one time for each system.
 
 | Jobs | Runner | Matrix |
 | --- | --- | --- |
 | `Windows x64` | `windows-2025` (its image has cdb) | `-o:none`, `-o:minimal`, `-o:speed` |
 | `Linux x64` | `ubuntu-latest`, with `lld`, `gdb` and `lldb` from apt | the three `-o:` levels, each as a PIE and with `-reloc-mode:static` |
-| `macOS ARM` | `macos-15`, with `llvm@20` and `lld` from Homebrew | the three `-o:` levels |
+| `macOS ARM` | `macos-15` and `macos-26`, with `llvm@20` and `lld` from Homebrew | the three `-o:` levels |
 
 Each job runs the tests. The `-o:none` jobs then run the debugger tests as a separate step, also when the tests failed. On Linux and macOS, the `-o:speed` jobs run only `debugger_breakpoints` in that step. The macOS debugger step shows its results, but it does not fail the job. The output of each step has the full debugger log. Each job writes a table of the results to its summary.
