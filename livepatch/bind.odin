@@ -42,7 +42,6 @@ merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
 	merged.debug_cells = make(map[string]rawptr, context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
 
-	// Many objects have the same names
 	names := make([dynamic]string, context.temp_allocator)
 	listed := make(map[string]bool, context.temp_allocator)
 	for object in objects {
