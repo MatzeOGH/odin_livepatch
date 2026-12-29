@@ -114,6 +114,9 @@ when LIVEPATCH {
 		}
 
 		pending.merged = merge_symbols(pending.objects)
+		if pending.merged.no_slot {
+			return pending, Load_Failed{kind = .No_Stub_Memory, os_error = last_alloc_error()}
+		}
 		if grew := pending.merged.grew; grew.name != "" {
 			return pending, Global_Grew{error_text(grew.name), grew.old_size, grew.new_size}
 		}

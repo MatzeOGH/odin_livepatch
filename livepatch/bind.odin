@@ -23,6 +23,7 @@ Merged :: struct {
 	redirects:      [dynamic]Redirect,
 	slot_targets:   [dynamic]Redirect,
 	new_globals:    map[string]int, // writable data that this patch adds -> its size, where the object has sizes
+	no_slot:        bool,           // no stub memory for a procedure that this patch adds
 	grew:           Global_Grew,    // the first data that is larger than the storage it binds to
 	keys:           Static_Keys,    // stable keys of the statics in the patch objects
 	type_table_new: rawptr,         // the new build's runtime.type_table slice header, in the patch module
@@ -84,7 +85,12 @@ merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
 				if exe_address, found := exe_symbol_address(name, merged.keys); found && exe_holds_code(uintptr(exe_address)) && exe_room(exe_address) >= REDIRECT_SIZE {
 					merged.defs[name] = exe_address
 					append(&merged.redirects, Redirect{exe_address, nil, name})
-				} else if slot := slot_for(.Procedure, data_key(merged.keys, name)); slot != nil {
+				} else {
+					slot := slot_for(.Procedure, data_key(merged.keys, name))
+					if slot == nil {
+						merged.no_slot = true
+						return
+					}
 					merged.defs[name] = slot
 					append(&merged.slot_targets, Redirect{slot, nil, name})
 				}
@@ -153,7 +159,7 @@ resolve_externals :: proc(objects: []Loaded_Object, merged: ^Merged) -> Error {
 				if needs_near_address(near_refs, name) {
 					slot := slot_for(.Far, name)
 					if slot == nil {
-						return Unresolved_Symbol{error_text(name), error_text(filepath.base(object.path))}
+						return Load_Failed{kind = .No_Stub_Memory, os_error = last_alloc_error()}
 					}
 					write_trampoline_target(slot, address)
 					address = slot

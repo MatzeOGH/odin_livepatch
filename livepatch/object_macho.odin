@@ -315,7 +315,7 @@ plan_fixup :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: 
 		if !is_near(address) {
 			address = uintptr(got_cell_for(name, rawptr(address)))
 			if address == 0 {
-				return {}, false, name
+				return {}, false, "<no memory near the exe for a GOT cell>"
 			}
 		} else if !page && !ldr_to_add(bytes, site) {
 			return {}, false, name
