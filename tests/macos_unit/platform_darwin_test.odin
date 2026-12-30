@@ -64,6 +64,10 @@ test_replace_debug_addresses :: proc(t: ^testing.T) {
 test_commit_all_or_nothing :: proc(t: ^testing.T) {
 	PAGE :: int(lp.PAGE_SIZE)
 
+	saved_start, saved_end := lp.exe_start, lp.exe_end
+	defer lp.exe_start, lp.exe_end = saved_start, saved_end
+	set_exe_range() // the trampolines need memory near the exe
+
 	memory := posix.mmap(nil, uint(3 * PAGE), lp.PROT_RW, {.PRIVATE, .ANONYMOUS})
 	if !testing.expect(t, memory != posix.MAP_FAILED) {
 		return
