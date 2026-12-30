@@ -22,7 +22,7 @@ LINKER=${LINKER:-default}
 
 # Mandatory: -use-separate-modules and -define:LIVEPATCH=true.
 # Optional: the -o: level, -thread-count, LIVEPATCH_TIMINGS, and LIVEPATCH_TOAST.
-FLAGS="$DEBUG -o:none -use-separate-modules -define:LIVEPATCH=true -define:LIVEPATCH_TIMINGS=true -define:LIVEPATCH_TOAST=true"
+FLAGS="$DEBUG -o:none -use-separate-modules -define:LIVEPATCH=true -define:LIVEPATCH_TIMINGS=true"
 FLAGS="$FLAGS -linker:$LINKER -define:LIVEPATCH_LINKER=$LINKER"
 
 if [ -z "$1" ]; then

@@ -22,7 +22,7 @@ if not defined LINKER set LINKER=default
 
 rem Mandatory: -use-separate-modules and -define:LIVEPATCH=true.
 rem Optional: the -o: level, LIVEPATCH_TIMINGS, and LIVEPATCH_TOAST.
-set FLAGS=%DEBUG% -o:none -use-separate-modules -define:LIVEPATCH=true -define:LIVEPATCH_TIMINGS=true -define:LIVEPATCH_TOAST=true
+set FLAGS=%DEBUG% -o:none -use-separate-modules -define:LIVEPATCH=true -define:LIVEPATCH_TIMINGS=true
 set FLAGS=%FLAGS% -linker:%LINKER% -define:LIVEPATCH_LINKER=%LINKER%
 
 rem Mandatory for the exe link. /MAP writes demo.map. patch() reads the address of each
