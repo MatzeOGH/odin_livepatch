@@ -551,6 +551,34 @@ find_linker :: proc() -> (path, flags: string, ok: bool) {
 	return
 }
 
+@(private = "file") registered_blocks: int // the first trampoline_blocks, which the debugger has symbols for
+
+// An ELF file for the debugger: a symbol for each trampoline of a block. In code without a symbol,
+// lldb does not find the caller, and a step over a call through it does not stop at the next line.
+trampoline_symfile :: proc(block: uintptr) -> []byte {
+	NAMES :: "\x00livepatch_jump\x00.text\x00" // index 0 is the empty name
+	File :: struct {
+		header:   Elf64_Ehdr,
+		sections: [4]Elf64_Shdr, // the empty one, the code, the symbols, the names
+		symbols:  [1 + TRAMPOLINE_BLOCK_SIZE / TRAMPOLINE_SIZE]Elf64_Sym, // the first is empty
+		names:    [len(NAMES)]u8,
+	}
+	file := new(File)
+	file.header = {type = ET_EXEC, machine = ELF_MACHINE, version = 1, shoff = u64(offset_of(File, sections)), ehsize = size_of(Elf64_Ehdr),
+	               shentsize = size_of(Elf64_Shdr), shnum = len(file.sections), shstrndx = 3}
+	copy(file.header.ident[:], "\x7fELF\x02\x01\x01") // 64-bit, little endian, version 1
+	file.sections[1] = {name = u32(strings.index(NAMES, ".text")), type = SHT_NOBITS, flags = SHF_ALLOC | SHF_EXECINSTR,
+	                    addr = u64(block), size = TRAMPOLINE_BLOCK_SIZE, addralign = 16}
+	file.sections[2] = {type = SHT_SYMTAB, offset = u64(offset_of(File, symbols)), size = size_of(file.symbols), link = 3, info = 1,
+	                    addralign = 8, entsize = size_of(Elf64_Sym)}
+	file.sections[3] = {type = SHT_STRTAB, offset = u64(offset_of(File, names)), size = size_of(file.names), addralign = 1}
+	for &symbol, i in file.symbols[1:] {
+		symbol = {name = 1, info = {type = STT_FUNC, binding = STB_GLOBAL}, shndx = 1, value = u64(block) + u64(i * TRAMPOLINE_SIZE), size = TRAMPOLINE_SIZE}
+	}
+	copy(file.names[:], NAMES)
+	return mem.ptr_to_bytes(file)
+}
+
 load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged_Symbols) -> (module: Patch_Module, err: Error) {
 	defer if err != nil {
 		page_free(rawptr(base), reserved)
@@ -630,6 +658,10 @@ load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: [
 		page_free(rawptr(end), int(reserved_end - end))
 	}
 	if attached {
+		for block in trampoline_blocks[registered_blocks:] {
+			register_with_debugger(trampoline_symfile(uintptr(block)))
+		}
+		registered_blocks = len(trampoline_blocks)
 		register_with_debugger(data)
 	}
 	return read_elf_symbols(view, 0, stable_keys = false, allocator = context.temp_allocator).symbols, nil

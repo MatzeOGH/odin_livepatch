@@ -608,6 +608,9 @@ load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: [
 		}
 		prepare_jit_symfile(symfile)
 		register_with_debugger(symfile)
+		if len(veneers.at) > 0 {
+			register_with_debugger(veneer_symfile(base, len(veneers.at)))
+		}
 	}
 	return symbols, nil
 }

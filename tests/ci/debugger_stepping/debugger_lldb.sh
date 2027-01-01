@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs app under lldb. At a breakpoint on the call of target in main, lldb steps into target, steps
-# over a line, reads body_version, and finishes target with its return value. It steps in v1 only:
-# see the known limit in main.odin. Run build.sh first. Without lldb, the test is skipped, except
-# in CI ($CI), where it fails.
+# over a line, reads body_version, and finishes target with its return value. It steps into v1 only:
+# see the known limit in main.odin. In v2 and v3 it steps over a call out of the patch. Run
+# build.sh first. Without lldb, the test is skipped, except in CI ($CI), where it fails.
 DIR=$(cd "$(dirname "$0")" && pwd)
 LLDB=${LLDB:-lldb}
 if ! command -v "$LLDB" > /dev/null 2>&1; then
@@ -13,16 +13,20 @@ fi
 cd "$DIR" || exit 1
 # The lines of the call and of the proc line of target: they have comments
 CALL=$(grep -n 'the debugger breaks here' main.odin | cut -d: -f1)
+FAR=$(grep -n 'lldb steps over this call' main.odin | cut -d: -f1)
 INTO=$(grep -n 'a step into target arrives here' main.odin | cut -d: -f1)
 
 # A command that fails must not stop the next ones. -O sets this before lldb reads the file: a
 # setting in the file does not apply to the file itself. lldb learns of each patch through the GDB
 # JIT interface, which is off by default. patch() stops the other threads with signal 62, which
 # lldb must give to the program. The commands for each stop run in order after the continue that
-# reaches it. At the stop of v1: step in, step over, read, step out. At v2 and v3: continue.
+# reaches it. At the stop of v1: step in, step over, read, step out. At v2 and v3: continue to
+# the far call, and step over it.
 cat > lldb_commands.txt << EOF
 settings set plugin.jit-loader.gdb.enable on
 breakpoint set -f main.odin -l $CALL
+breakpoint set -f main.odin -l $FAR
+breakpoint disable 2
 process launch --stop-at-entry
 process handle 62 --stop false --notify false --pass true
 continue
@@ -31,8 +35,13 @@ thread backtrace --count 1
 thread step-over
 frame variable body_version
 thread step-out
+breakpoint enable 2
 continue
 continue
+thread step-over
+continue
+continue
+thread step-over
 continue
 EOF
 "$LLDB" --batch -O 'settings set interpreter.stop-command-source-on-error false' -s lldb_commands.txt -- ./app > lldb.log 2>&1
@@ -49,6 +58,7 @@ expect 'v1: step-in: arrived in target'          "frame #0: .*main::target.* at 
 expect 'v1: the body of v1'                      ' body_version = 1$'
 expect 'v1: step-out returns 21'                 'Return value: .* = 21$'
 echo   '  KNOWN v2, v3: step into the patch (no debugger steps through the redirect stub)'
+expect 'v2, v3: step-over of a call out of the patch' "frame #0: .*JIT.*main::target.* at main.odin:$((FAR + 1)):" 2
 expect 'v2: the code of v2 ran'                  'target\(10\) +22 \(want 22\) OK'
 expect 'v3: the code of v3 ran'                  'target\(10\) +23 \(want 23\) OK'
 expect 'the program finished'                    'ALL OK'

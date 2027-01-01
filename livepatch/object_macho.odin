@@ -586,6 +586,41 @@ get_or_add_veneer :: proc(veneers: ^Module_Veneers, target: uintptr) -> uintptr 
 	return veneer
 }
 
+// A Mach-O file for the debugger: a symbol for each veneer from `base` on. In code without a symbol,
+// lldb does not find the caller, and a step over a far call does not stop at the next line.
+// The type is MH_OBJECT: lldb reads the symbols of the other types before it knows their address.
+veneer_symfile :: proc(base: uintptr, count: int) -> []byte {
+	NAMES :: " \x00_livepatch_jump\x00" // index 0 is the empty name
+	File :: struct { // the symbols follow it
+		header:       Mach_Header_64,
+		segment:      Segment_Command_64,
+		section:      Section_64,
+		symbol_table: Symtab_Command,
+		names:        [len(NAMES)]u8,
+	}
+	COMMANDS_SIZE :: offset_of(File, names) - offset_of(File, segment)
+	code_size := u64(count * MODULE_VENEER_SIZE)
+	out := make([]byte, size_of(File) + count * size_of(Nlist_64))
+
+	file := (^File)(raw_data(out))
+	file.header = {magic = MH_MAGIC_64, cputype = CPU_TYPE_ARM64, filetype = MH_OBJECT, ncmds = 2, sizeofcmds = u32(COMMANDS_SIZE)}
+	file.segment = {cmd = LC_SEGMENT_64, cmdsize = size_of(Segment_Command_64) + size_of(Section_64), vmaddr = u64(base), vmsize = code_size,
+	                maxprot = VM_PROT_READ | VM_PROT_EXECUTE, initprot = VM_PROT_READ | VM_PROT_EXECUTE, nsects = 1}
+	copy(file.segment.segname[:], "__TEXT")
+	file.section = {addr = u64(base), size = code_size, align = 2, flags = S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS}
+	copy(file.section.sectname[:], "__text")
+	copy(file.section.segname[:], "__TEXT")
+	file.symbol_table = {cmd = LC_SYMTAB, cmdsize = size_of(Symtab_Command), symoff = size_of(File), nsyms = u32(count),
+	                     stroff = u32(offset_of(File, names)), strsize = len(NAMES)}
+	copy(file.names[:], NAMES)
+
+	symbols := slice.reinterpret([]Nlist_64, out[size_of(File):])
+	for &symbol, i in symbols {
+		symbol = {n_strx = 2, n_type = N_SECT, n_sect = 1, n_value = u64(base) + u64(i * MODULE_VENEER_SIZE)}
+	}
+	return out
+}
+
 apply_fixups :: proc(objects: []Loaded_Object, symbols: map[string]uintptr, veneers: ^Module_Veneers) -> (failed: string) {
 	for object in objects {
 		for fixup in object.fixups {

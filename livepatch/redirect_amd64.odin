@@ -160,17 +160,21 @@ place_stub :: proc(target, trampoline: rawptr, variant: bool) -> bool {
 	return true
 }
 
-trampoline_block: rawptr
-trampoline_used:  int
+TRAMPOLINE_BLOCK_SIZE :: 4096
+
+trampoline_block:  rawptr // the one with room
+trampoline_used:   int
+trampoline_blocks: [dynamic]rawptr // all, for the debugger
 
 // [lea rsp, [rsp+undo]] jmp [trampoline+TRAMPOLINE_TARGET]
 alloc_trampoline :: proc(undo := 0) -> (trampoline: rawptr, ok: bool) {
-	if trampoline_block == nil || trampoline_used + TRAMPOLINE_SIZE > 4096 {
-		trampoline_block = alloc_near(4096)
+	if trampoline_block == nil || trampoline_used + TRAMPOLINE_SIZE > TRAMPOLINE_BLOCK_SIZE {
+		trampoline_block = alloc_near(TRAMPOLINE_BLOCK_SIZE)
 		trampoline_used = 0
 		if trampoline_block == nil {
 			return
 		}
+		append(&trampoline_blocks, trampoline_block)
 	}
 	trampoline = rawptr(uintptr(trampoline_block) + uintptr(trampoline_used))
 	trampoline_used += TRAMPOLINE_SIZE
