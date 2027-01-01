@@ -29,8 +29,8 @@ Startup_Reference :: struct {
 	from: Startup_Proc_Kind,
 }
 
-// `__$startup_runtime` calls `__$startup_runtime$<N>` for each module, then the @(init) procedures.
-// On Windows the code is the default of a weak external, `.weak.__$startup_runtime$<N>.default`, with or without a suffix.
+// `__$startup_runtime` calls `__$startup_runtime$<first global>` (older Odin: `$<N>`) for each module, then the @(init) procedures.
+// On Windows the code is the default of a weak external, `.weak.__$startup_runtime$<first global>.default`, with or without a suffix.
 // macOS: `__$init_objc_names` registers the Objective-C selectors and classes.
 startup_proc_kind :: proc(name: string) -> Startup_Proc_Kind {
 	MAIN :: "__$startup_runtime"
@@ -45,7 +45,7 @@ startup_proc_kind :: proc(name: string) -> Startup_Proc_Kind {
 	if rest == "" || strings.has_prefix(rest, ".default") {
 		return .Main
 	}
-	return .Global_Init if len(rest) > 1 && rest[0] == '$' && rest[1] >= '0' && rest[1] <= '9' else .None
+	return .Global_Init if len(rest) > 1 && rest[0] == '$' else .None
 }
 
 // A patch does not run the startup code: a global that needs it would stay zero, and a new @(init)
