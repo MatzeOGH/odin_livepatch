@@ -1,7 +1,7 @@
 package main
 
-// macOS: no free memory within 160 MB of the program before each patch, as in a program that loads
-// large data first. The jumps must not need such memory, and the module goes to a place behind it.
+// macOS: the program takes all free memory within 2 GB before each patch, as a large program does.
+// livepatch must hold the memory for its modules from the start.
 
 import lp "../../../livepatch"
 import "core:c/libc"
@@ -13,15 +13,15 @@ VERSION :: #config(VERSION, 1)
 LAST_VERSION :: 4
 
 PAGE   :: 0x4000
-AROUND :: 160 << 20
+REACH  :: 2 << 30
 
-filled: int
+anchor: int
 
-// Takes each free page near the program
-fill :: proc() {
-	middle := uintptr(&filled) &~ (PAGE - 1)
-	for size := 1 << 20; size >= PAGE; size /= 8 {
-		for address := middle - AROUND; address < middle + AROUND; address += uintptr(size) {
+// Takes each free page near the program. Returns the number of blocks that it got.
+fill :: proc() -> (filled: int) {
+	start := uintptr(&anchor) &~ (PAGE - 1)
+	for size := 64 << 20; size >= PAGE; size /= 16 {
+		for address := start; address < start + REACH; address += uintptr(size) {
 			memory := posix.mmap(rawptr(address), uint(size), {}, {.PRIVATE, .ANONYMOUS})
 			if memory == posix.MAP_FAILED {
 				continue
@@ -33,6 +33,7 @@ fill :: proc() {
 			}
 		}
 	}
+	return
 }
 
 value :: proc() -> int {
@@ -53,7 +54,7 @@ when VERSION >= 2 {
 
 setup :: proc() {
 	fill()
-	check("took memory near the program", filled > 0, true)
+	check("free memory near the program", fill(), 0)
 }
 
 checks :: proc(v: int) {

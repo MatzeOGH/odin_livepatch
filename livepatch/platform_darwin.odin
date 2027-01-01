@@ -228,8 +228,54 @@ next_gap :: proc(cursor: ^uintptr, hi: uintptr) -> (start, end: uintptr, ok: boo
 	return
 }
 
-// Allocates in the free range nearest to the exe
+// The part of the free range next to the exe that no patch uses yet
+held_memory: struct {
+	next, end: uintptr,
+}
+
+when LIVEPATCH {
+	// At startup, because macOS puts the memory of the program in the same range
+	@(init, private = "file")
+	hold_at_startup :: proc "contextless" () {
+		context = runtime.default_context()
+		hold_near_memory()
+	}
+}
+
+hold_near_memory :: proc() {
+	cursor := mem.align_forward_uintptr(uintptr(rawptr(hold_near_memory)), PAGE_SIZE)
+	hi := cursor + MODULE_REACH
+	largest: [2]uintptr
+	for start, end in next_gap(&cursor, hi) {
+		if end - start > largest[1] - largest[0] {
+			largest = {start, end}
+		}
+	}
+	size := largest[1] - largest[0]
+	if size > 0 && page_alloc_at(largest[0], int(size), commit = false) != nil {
+		held_memory = {largest[0], largest[1]}
+	}
+}
+
+take_held_memory :: proc(hi: uintptr, size: int, commit: bool) -> rawptr {
+	rounded := mem.align_forward_uintptr(uintptr(size), PAGE_SIZE)
+	memory := rawptr(held_memory.next)
+	if held_memory.next + rounded > min(held_memory.end, hi) {
+		return nil
+	}
+	if commit && posix.mprotect(memory, uint(rounded), PROT_RW) != .OK {
+		alloc_error = errno_error()
+		return nil
+	}
+	held_memory.next += rounded
+	return memory
+}
+
+// Allocates in the held memory, else in the free range nearest to the exe
 alloc_in_nearest_gap :: proc(lo, hi: uintptr, size: int, commit: bool) -> rawptr {
+	if memory := take_held_memory(hi, size, commit); memory != nil {
+		return memory
+	}
 	Candidate :: struct {
 		address, distance: uintptr,
 	}
@@ -282,6 +328,14 @@ near_memory_report :: proc(reach: uintptr) -> string {
 }
 
 page_free :: proc(memory: rawptr, size: int) {
+	end := mem.align_forward_uintptr(uintptr(memory) + uintptr(size), PAGE_SIZE)
+	if end == held_memory.next {
+		// Hold it again, without a moment in which another thread can get it
+		if posix.mmap(memory, uint(end - uintptr(memory)), posix.PROT_NONE, {.PRIVATE, .ANONYMOUS, .FIXED}) != posix.MAP_FAILED {
+			held_memory.next = uintptr(memory)
+			return
+		}
+	}
 	posix.munmap(memory, uint(size))
 }
 

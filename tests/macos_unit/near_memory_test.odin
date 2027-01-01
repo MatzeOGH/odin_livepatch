@@ -66,6 +66,30 @@ test_alloc_near :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(report, "KB, tag"), "the report lists regions")
 }
 
+@(test)
+test_held_memory :: proc(t: ^testing.T) {
+	PAGE :: int(lp.PAGE_SIZE)
+	saved := lp.held_memory
+	defer lp.held_memory = saved
+	lp.hold_near_memory()
+	held := lp.held_memory
+	if !testing.expect(t, held.end > held.next, "holds memory") {
+		return
+	}
+	defer posix.munmap(rawptr(held.next), uint(held.end - held.next))
+
+	first := lp.take_held_memory(held.end, 3 * PAGE, true)
+	testing.expect_value(t, uintptr(first), held.next)
+	slice.bytes_from_ptr(first, 3 * PAGE)[0] = 1 // is writable
+	lp.page_free(rawptr(uintptr(first) + uintptr(PAGE)), 2 * PAGE) // the unused end of a module
+	testing.expect_value(t, lp.held_memory.next, held.next + uintptr(PAGE))
+	region, _ := lp.next_region(uintptr(first) + uintptr(PAGE))
+	testing.expect(t, region.start <= uintptr(first) + uintptr(PAGE), "freed memory stays held")
+
+	testing.expect(t, lp.take_held_memory(held.end, int(held.end - held.next), false) == nil, "does not take more than it holds")
+	testing.expect(t, lp.take_held_memory(held.next, PAGE, false) == nil, "stays in reach")
+}
+
 // Runs each trampoline: it must reach its target with the stack pointer that the caller had
 @(test)
 test_trampolines :: proc(t: ^testing.T) {

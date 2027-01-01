@@ -129,7 +129,8 @@ livepatch matches the code and data of a patch to the exe by their link names.
   (`Global_Needs_Init`). The startup code registers them.
 - On macOS, the exe can have up to 122 MB of code. Large globals and `#load` data do not count.
 - Old code stays in memory. Restart after many patches. Each patch also has its own copy of the
-  large globals and the `#load` data, and all patches must fit in 2 GB near the exe.
+  large globals and the `#load` data, and all patches must fit in 2 GB near the exe. On macOS,
+  livepatch reserves this address range when the program starts.
 - On other targets, the API compiles to no-ops.
 
 ## Errors and crashes
