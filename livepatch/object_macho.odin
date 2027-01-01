@@ -63,7 +63,7 @@ next_object_symbol :: proc(object: Loaded_Object, cursor: ^int) -> (symbol: Obje
 	if section == nil {
 		return symbol, true // absolute or indirect
 	}
-	symbol.provides = !symbol.local
+	symbol.exported = !symbol.local
 
 	switch {
 	case section.flags & S_ATTR_DEBUG != 0,
@@ -94,7 +94,7 @@ keeps_relocations :: proc(section: ^Section_64) -> bool {
 	       fixed_name(&section.sectname) == "__eh_frame" || macho_is_thread_local(section)
 }
 
-startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged) -> string {
+startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symbols) -> string {
 	if len(merged.new_globals) == 0 {
 		return ""
 	}
@@ -157,7 +157,7 @@ marker_count: int
 
 Macho_Rewrite :: struct {
 	object:             ^Loaded_Object,
-	merged:             ^Merged,
+	merged:             ^Merged_Symbols,
 	markers:            [dynamic]Nlist_64,
 	added_strings:      [dynamic]u8,
 	marker_at:          map[[2]u64]string, // section index, atom address -> its marker
@@ -169,7 +169,7 @@ Section_Symbol :: struct {
 	index: int,
 }
 
-make_macho_rewrite :: proc(object: ^Loaded_Object, merged: ^Merged) -> (rewrite: Macho_Rewrite) {
+make_macho_rewrite :: proc(object: ^Loaded_Object, merged: ^Merged_Symbols) -> (rewrite: Macho_Rewrite) {
 	view := object.view
 	rewrite = Macho_Rewrite{
 		object             = object,
@@ -193,7 +193,7 @@ make_macho_rewrite :: proc(object: ^Loaded_Object, merged: ^Merged) -> (rewrite:
 	return
 }
 
-retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (out: []byte, failed: string) {
+retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged_Symbols) -> (out: []byte, failed: string) {
 	data := object.data
 	view := object.view
 	object.fixups = make([dynamic]Fixup, context.temp_allocator)
@@ -225,7 +225,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 				continue
 			}
 
-			pending, had_addend := addend, has_addend
+			pending_addend, had_addend := addend, has_addend
 			addend, has_addend = 0, false
 
 			if relocation.type == .ARM64_RELOC_SUBTRACTOR {
@@ -240,12 +240,12 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 				continue
 			}
 
-			fixup, out_of_image, plan_failed := plan_fixup(rewrite, relocation, pending, bytes)
+			fixup, outside_module, plan_failed := plan_fixup(rewrite, relocation, pending_addend, bytes)
 			if plan_failed != "" {
 				return nil, plan_failed
 			}
 
-			if !out_of_image {
+			if !outside_module {
 				relocations[kept] = relocation
 				kept += 1
 				continue
@@ -260,10 +260,10 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 		section.nreloc = u32(kept)
 	}
 
-	return with_markers(rewrite)
+	return build_object_with_markers(rewrite)
 }
 
-plan_fixup :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: i64, bytes: []byte) -> (fixup: Fixup, out_of_image: bool, failed: string) {
+plan_fixup :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: i64, bytes: []byte) -> (fixup: Fixup, outside_module: bool, failed: string) {
 	view := rewrite.object.view
 	site := int(relocation.address)
 
@@ -280,7 +280,7 @@ plan_fixup :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: 
 		}
 
 		name := macho_symbol_name(view, view.symbols[symbol_index])
-		descriptor, found := exe_tls_descriptor(name, rewrite.merged.keys)
+		descriptor, found := exe_tls_descriptor(name, rewrite.merged.static_keys)
 		page := relocation.type == .ARM64_RELOC_TLVP_LOAD_PAGE21
 
 		if !found || (!page && !ldr_to_add(bytes, site)) {
@@ -291,13 +291,13 @@ plan_fixup :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: 
 
 	case .ARM64_RELOC_GOT_LOAD_PAGE21, .ARM64_RELOC_GOT_LOAD_PAGEOFF12:
 		// Near: ldr becomes add. Past the 4GB of ADRP the shared cache, ldr from a near cell
-		address, name, found := outside_address(rewrite, relocation, 0)
+		address, name, found := address_outside_module(rewrite, relocation, 0)
 		if !found {
 			return
 		}
 		page := relocation.type == .ARM64_RELOC_GOT_LOAD_PAGE21
 		if !is_near(address) {
-			address = uintptr(got_cell_for(name, rawptr(address)))
+			address = uintptr(get_or_add_got_cell(name, rawptr(address)))
 			if address == 0 {
 				return {}, false, "<no memory near the exe for a GOT cell>"
 			}
@@ -308,34 +308,34 @@ plan_fixup :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: 
 
 	case .ARM64_RELOC_BRANCH26:
 		fixup.kind = .Branch26
-		fixup.target, fixup.name, out_of_image = outside_address(rewrite, relocation, addend)
+		fixup.target, fixup.name, outside_module = address_outside_module(rewrite, relocation, addend)
 	case .ARM64_RELOC_PAGE21:
 		fixup.kind = .Page21
-		fixup.target, fixup.name, out_of_image = outside_address(rewrite, relocation, addend)
+		fixup.target, fixup.name, outside_module = address_outside_module(rewrite, relocation, addend)
 	case .ARM64_RELOC_PAGEOFF12:
 		fixup.kind = .Pageoff12
-		fixup.target, fixup.name, out_of_image = outside_address(rewrite, relocation, addend)
+		fixup.target, fixup.name, outside_module = address_outside_module(rewrite, relocation, addend)
 
 	case .ARM64_RELOC_UNSIGNED:
 		if relocation.length != 3 || site + 8 > len(bytes) {
-			if _, name, outside := outside_address(rewrite, relocation, 0); outside {
+			if _, name, outside := address_outside_module(rewrite, relocation, 0); outside {
 				return {}, false, name
 			}
 			return
 		}
 		// For a section-based relocation, the bytes hold the target address in the object
 		fixup.kind = .Pointer64
-		fixup.target, fixup.name, out_of_image = outside_address(rewrite, relocation, (^i64)(&bytes[site])^)
+		fixup.target, fixup.name, outside_module = address_outside_module(rewrite, relocation, (^i64)(&bytes[site])^)
 
 	case .ARM64_RELOC_POINTER_TO_GOT:
-		if _, name, outside := outside_address(rewrite, relocation, 0); outside {
+		if _, name, outside := address_outside_module(rewrite, relocation, 0); outside {
 			return {}, false, name // only in unwind info, which keeps its relocations
 		}
 	}
 	return
 }
 
-outside_address :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: i64) -> (address: uintptr, name: string, ok: bool) {
+address_outside_module :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, addend: i64) -> (address: uintptr, name: string, ok: bool) {
 	view := rewrite.object.view
 
 	if !relocation.is_extern {
@@ -346,7 +346,7 @@ outside_address :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, add
 
 		holding := holding_symbol(rewrite, section - 1, addend) or_return
 		name = macho_symbol_name(view, view.symbols[holding])
-		live := rewrite.merged.defs[name] or_return
+		live := rewrite.merged.bound_addresses[name] or_return
 		return uintptr(i64(uintptr(live)) + addend - i64(view.symbols[holding].n_value)), name, true
 	}
 
@@ -365,7 +365,7 @@ outside_address :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, add
 		if macho_is_temporary(macho_raw_name(view, symbol)) {
 			return
 		}
-		if live, bound := rewrite.merged.defs[name]; bound {
+		if live, bound := rewrite.merged.bound_addresses[name]; bound {
 			return uintptr(i64(uintptr(live)) + addend), name, true
 		}
 		if live, external := rewrite.merged.externals[name]; external {
@@ -392,12 +392,12 @@ outside_address :: proc(rewrite: Macho_Rewrite, relocation: Relocation_Info, add
 	}
 
 	name = macho_symbol_name(view, view.symbols[holding])
-	live := rewrite.merged.defs[name] or_return
+	live := rewrite.merged.bound_addresses[name] or_return
 
 	return uintptr(i64(uintptr(live)) + target - i64(view.symbols[holding].n_value)), name, true
 }
 
-symbols_upto :: proc(rewrite: Macho_Rewrite, section_index: int, address: u64) -> []Section_Symbol {
+symbols_up_to :: proc(rewrite: Macho_Rewrite, section_index: int, address: u64) -> []Section_Symbol {
 	list := rewrite.symbols_by_section[section_index][:]
 	end, _ := slice.binary_search_by(list, address, proc(entry: Section_Symbol, address: u64) -> slice.Ordering {
 		return entry.value <= address ? .Less : .Greater
@@ -414,7 +414,7 @@ holding_symbol :: proc(rewrite: Macho_Rewrite, section_index: int, target: i64) 
 		return
 	}
 
-	below := symbols_upto(rewrite, section_index, u64(target))
+	below := symbols_up_to(rewrite, section_index, u64(target))
 	#reverse for entry in below {
 		if entry.value != below[len(below) - 1].value {
 			break
@@ -430,7 +430,7 @@ holding_symbol :: proc(rewrite: Macho_Rewrite, section_index: int, target: i64) 
 // atom starts at each symbol that is not an alternate entry.
 atom_start :: proc(rewrite: Macho_Rewrite, section_index: int, address: u64) -> u64 {
 	view := rewrite.object.view
-	#reverse for entry in symbols_upto(rewrite, section_index, address) {
+	#reverse for entry in symbols_up_to(rewrite, section_index, address) {
 		if view.symbols[entry.index].n_desc & N_ALT_ENTRY == 0 {
 			return entry.value
 		}
@@ -476,7 +476,7 @@ ldr_to_add :: proc(bytes: []byte, site: int) -> bool {
 	return false
 }
 
-with_markers :: proc(rewrite: Macho_Rewrite) -> (out: []byte, failed: string) {
+build_object_with_markers :: proc(rewrite: Macho_Rewrite) -> (out: []byte, failed: string) {
 	data := rewrite.object.data
 	view := rewrite.object.view
 	dynamic_symbol_table := view.dynamic_symbol_table
@@ -574,7 +574,7 @@ far_branch_targets :: proc(objects: []Loaded_Object) -> int {
 	return len(targets)
 }
 
-veneer_for :: proc(veneers: ^Module_Veneers, target: uintptr) -> uintptr {
+get_or_add_veneer :: proc(veneers: ^Module_Veneers, target: uintptr) -> uintptr {
 	if veneer, found := veneers.at[target]; found {
 		return veneer
 	}
@@ -629,7 +629,7 @@ write_fixup :: proc(site: uintptr, fixup: Fixup, veneers: ^Module_Veneers) -> bo
 	case .Branch26:
 		target := fixup.target
 		if !branch_reaches(site, target) {
-			target = veneer_for(veneers, target)
+			target = get_or_add_veneer(veneers, target)
 			if !branch_reaches(site, target) {
 				return false // ponytail: a module with more than 128MB of code cannot reach the veneers before it
 			}
@@ -665,7 +665,7 @@ write_fixup :: proc(site: uintptr, fixup: Fixup, veneers: ^Module_Veneers) -> bo
 	return true
 }
 
-absolute_symbols_object :: proc(merged: Merged) -> []byte {
+absolute_symbols_object :: proc(merged: Merged_Symbols) -> []byte {
 	symbol_count := 1 + len(merged.externals)
 	string_table_size := len(" \x00") + len(ENTRY_SYMBOL) + 2 // each name has '_' before it and a zero after it
 	for name in merged.externals {

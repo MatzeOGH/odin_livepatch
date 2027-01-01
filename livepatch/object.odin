@@ -14,7 +14,7 @@ Object_Symbol :: struct {
 	name:     string,
 	kind:     Symbol_Kind,
 	local:    bool, // internal linkage
-	provides: bool, // a definition, strong or a weak default, that other objects can bind to
+	exported: bool, // a definition, strong or a weak default, that other objects can bind to
 	size:     int,  // in bytes. 0 when the object format has no sizes (COFF)
 }
 

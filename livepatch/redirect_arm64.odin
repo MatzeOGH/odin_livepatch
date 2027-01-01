@@ -70,13 +70,13 @@ Stp_Pre_Index :: bit_field u32 {
 	opcode: u32 | 10,
 }
 
-mirror_init :: proc() {}
+reserve_mirror :: proc() {}
 
-alloc_module :: proc(size: int) -> rawptr {
+reserve_module_memory :: proc(size: int) -> rawptr {
 	return alloc_near(size, commit = false, reach = MODULE_REACH)
 }
 
-plan_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result) {
+plan_redirect_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result) {
 	site := entry
 	trampoline: rawptr
 	ok: bool
@@ -86,9 +86,9 @@ plan_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result
 		// the first instruction, branch after it, and undo it in the trampoline.
 		// Note: a loop back to entry+4 would run the undo again. LLVM changes the stack
 		// before any loop, and other first instructions are not kept.
-		undo, keepable := undo_of(first)
+		undo, keepable := stack_undo_of(first)
 		_, second := breakpoint_at(uintptr(entry) + 4)
-		if !keepable || second || exe_room(entry) < 8 {
+		if !keepable || second || room_before_next_symbol(entry) < 8 {
 			return {}, .Breakpoint
 		}
 		site = rawptr(uintptr(entry) + 4)
@@ -99,7 +99,7 @@ plan_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result
 	if !ok || !branch_reaches(uintptr(site), uintptr(trampoline)) {
 		return {}, .No_Memory
 	}
-	return Redirect_Site{site = site, trampoline = trampoline, call = entry}, .Ok
+	return Redirect_Site{address = site, trampoline = trampoline, call_target = entry}, .Ok
 }
 
 // The instruction in the exe file at `address` when a debugger breakpoint replaces it in memory
@@ -117,7 +117,7 @@ breakpoint_at :: proc(address: uintptr) -> (instruction: u32, found: bool) {
 
 // The bytes that `instruction`, the first one of a procedure, takes from the stack.
 // keepable is false when that change cannot be undone.
-undo_of :: proc(instruction: u32) -> (undo: int, keepable: bool) {
+stack_undo_of :: proc(instruction: u32) -> (undo: int, keepable: bool) {
 	if instruction == NOP {
 		return 0, true
 	}
@@ -176,7 +176,7 @@ add_slot_page :: proc(with_undo: bool) -> (page: Slot_Page, ok: bool) {
 		}
 	}
 	if !replace_pages(start, PAGE_SIZE, copy_page) {
-		alloc_error = code_error
+		alloc_error = code_write_error
 		return
 	}
 	slot_space_used += PAGE_SIZE
@@ -204,8 +204,8 @@ write_trampoline_target :: proc "contextless" (trampoline, body: rawptr) {
 	slot_cell(trampoline).target = body
 }
 
-got_cell_for :: proc(name: string, address: rawptr) -> rawptr {
-	slot := slot_for(.Got, name)
+get_or_add_got_cell :: proc(name: string, address: rawptr) -> rawptr {
+	slot := get_or_add_slot(.Got, name)
 	if slot == nil {
 		return nil
 	}
@@ -213,24 +213,24 @@ got_cell_for :: proc(name: string, address: rawptr) -> rawptr {
 	return &slot_cell(slot).target
 }
 
-site_word :: proc "contextless" (redirect_site: Redirect_Site) -> u32 {
-	distance := i64(uintptr(redirect_site.trampoline)) - i64(uintptr(redirect_site.site))
+branch_instruction :: proc "contextless" (redirect_site: Redirect_Site) -> u32 {
+	distance := i64(uintptr(redirect_site.trampoline)) - i64(uintptr(redirect_site.address))
 	return transmute(u32)Branch{imm26 = i32(distance >> 2), op = 0b000101}
 }
 
 // Writes all sites or none
-write_sites :: proc(unwritten: []^Redirect_Site) -> bool {
-	if len(unwritten) == 0 {
+write_redirect_sites :: proc(unwritten_sites: []^Redirect_Site) -> bool {
+	if len(unwritten_sites) == 0 {
 		return true
 	}
 	start, end := max(uintptr), uintptr(0)
-	for redirect_site in unwritten {
-		site := uintptr(redirect_site.site)
+	for redirect_site in unwritten_sites {
+		site := uintptr(redirect_site.address)
 		start = min(start, mem.align_backward_uintptr(site, PAGE_SIZE))
 		end = max(end, mem.align_forward_uintptr(site + REDIRECT_SIZE, PAGE_SIZE))
 	}
-	replace_code(start, end - start, unwritten) or_return
-	for redirect_site in unwritten {
+	replace_code(start, end - start, unwritten_sites) or_return
+	for redirect_site in unwritten_sites {
 		redirect_site.written = true
 	}
 	return true

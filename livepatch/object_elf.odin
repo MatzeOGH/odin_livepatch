@@ -56,7 +56,7 @@ next_object_symbol :: proc(object: Loaded_Object, cursor: ^int) -> (symbol: Obje
 	if !defined {
 		return symbol, true
 	}
-	symbol.provides = !symbol.local
+	symbol.exported = !symbol.local
 
 	section := object.view.sections[section_index]
 	switch {
@@ -76,12 +76,12 @@ next_object_symbol :: proc(object: Loaded_Object, cursor: ^int) -> (symbol: Obje
 }
 
 // Compiler helpers such as `__$cleanup_runtime_done` do not bind: the patch uses its own copy.
-section_binds_to_exe :: proc(view: Elf_View, section_index: int, merged: Merged) -> bool {
+section_binds_to_exe :: proc(view: Elf_View, section_index: int, merged: Merged_Symbols) -> bool {
 	if !section_holds_variables(view, view.sections[section_index]) {
 		return false
 	}
 	for symbol in view.symbols {
-		if index, defined := elf_symbol_section_index(view, symbol); defined && index == section_index && elf_symbol_name(view, symbol) in merged.defs {
+		if index, defined := elf_symbol_section_index(view, symbol); defined && index == section_index && elf_symbol_name(view, symbol) in merged.bound_addresses {
 			return true
 		}
 	}
@@ -97,7 +97,7 @@ section_holds_variables :: proc(view: Elf_View, section: Elf64_Shdr) -> bool {
 }
 
 // The first global that the patch adds and that a startup procedure sets, or ""
-startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged) -> string {
+startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symbols) -> string {
 	if len(merged.new_globals) == 0 {
 		return ""
 	}
@@ -161,14 +161,14 @@ needs_near_address :: proc(refs: Near_References, name: string) -> bool {
 
 Elf_Rewrite :: struct {
 	object:        ^Loaded_Object,
-	merged:        ^Merged,
+	merged:        ^Merged_Symbols,
 	added_symbols: [dynamic]Elf64_Sym,
 	added_strings: [dynamic]u8,
 }
 
 // One for each symbol index of an object
 Symbol_Binding :: struct {
-	bound:      bool, // the name is in Merged.defs
+	bound:      bool, // the name is in Merged_Symbols.bound_addresses
 	alias:      u32,  // symbol index of its `lp$N`, 0 until a reference needs it
 	call_alias: u32,  // symbol index of its `lp$cN`, 0 until a call needs it
 }
@@ -179,7 +179,7 @@ Relocation_Class :: enum {
 	Other,
 }
 
-retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (out: []byte, failed: string) {
+retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged_Symbols) -> (out: []byte, failed: string) {
 	data := object.data
 	view := object.view
 	rewrite := Elf_Rewrite{
@@ -192,7 +192,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 	bindings := make([]Symbol_Binding, len(view.symbols), context.temp_allocator)
 	for symbol, symbol_index in view.symbols {
 		name := elf_symbol_name(view, symbol)
-		bindings[symbol_index].bound = name != "" && name in merged.defs
+		bindings[symbol_index].bound = name != "" && name in merged.bound_addresses
 	}
 
 	for relocation_section in view.sections {
@@ -248,7 +248,7 @@ retarget_object_references :: proc(object: ^Loaded_Object, merged: ^Merged) -> (
 				alias_index := &binding.call_alias if is_call else &binding.alias
 				if alias_index^ == 0 {
 					name := elf_symbol_name(view, symbol)
-					alias_index^ = add_alias_symbol(&rewrite, alias_in(&merged.call_aliases, "lp$c", name) if is_call else alias_in(&merged.aliases, "lp$", name))
+					alias_index^ = add_alias_symbol(&rewrite, get_or_add_alias(&merged.call_aliases, "lp$c", name) if is_call else get_or_add_alias(&merged.aliases, "lp$", name))
 				}
 				relocation.info = Elf_Rela_Info{symbol = alias_index^, type = relocation_type}
 			}
@@ -291,7 +291,7 @@ add_alias_symbol :: proc(rewrite: ^Elf_Rewrite, alias: string) -> u32 {
 thread_pointer_offset :: proc(rewrite: Elf_Rewrite, symbol_index: int, offset_in_symbol: i64) -> (offset: i32, ok: bool) {
 	view := rewrite.object.view
 	symbol := view.symbols[symbol_index]
-	symbol_offset := exe_tls_offset(elf_symbol_name(view, symbol), rewrite.merged.keys) or_return
+	symbol_offset := exe_tls_offset(elf_symbol_name(view, symbol), rewrite.merged.static_keys) or_return
 	total := symbol_offset + offset_in_symbol
 	if total < i64(min(i32)) || total > i64(max(i32)) {
 		return
@@ -299,7 +299,7 @@ thread_pointer_offset :: proc(rewrite: Elf_Rewrite, symbol_index: int, offset_in
 	return i32(total), true
 }
 
-absolute_symbols_object :: proc(merged: Merged) -> []byte {
+absolute_symbols_object :: proc(merged: Merged_Symbols) -> []byte {
 	SECTION_NAMES :: "\x00.strtab\x00.symtab\x00"
 	n_symbols := 1 + len(merged.aliases) + len(merged.call_aliases) + len(merged.externals)
 	string_table_size := len(SECTION_NAMES)
@@ -329,7 +329,7 @@ absolute_symbols_object :: proc(merged: Merged) -> []byte {
 	}
 
 	for key, alias in merged.aliases {
-		add_absolute_symbol(&symbols, &string_table, alias, merged.defs[key])
+		add_absolute_symbol(&symbols, &string_table, alias, merged.bound_addresses[key])
 	}
 	for name, alias in merged.call_aliases {
 		add_absolute_symbol(&symbols, &string_table, alias, call_target(merged, name))

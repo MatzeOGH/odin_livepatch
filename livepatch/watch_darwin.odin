@@ -118,7 +118,7 @@ when LIVEPATCH {
 				if watch_tree(watcher, entry.path) or_return {
 					added = true
 				}
-			} else if watch_change_affects_sources(entry.name, watcher.extensions) {
+			} else if is_source_file(entry.name, watcher.extensions) {
 				watch_path(watcher, entry.path, false) or_return
 				added = true
 			}

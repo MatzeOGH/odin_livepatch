@@ -22,7 +22,7 @@ exe_view:  Elf_View
 exe_bias:  uintptr
 exe_start: uintptr // the live image
 exe_end:   uintptr
-exe_tls:   map[string]uintptr // stable key (data_key): offset in the exe's TLS template
+exe_tls:   map[string]uintptr // stable_key: offset in the exe's TLS template
 
 exe_probe: u8
 
@@ -94,8 +94,8 @@ load_exe_symbols :: proc(exe_path: string) {
 
 	exe_symbols := read_elf_symbols(view, exe_bias)
 	slice.sort(exe_symbols.starts[:])
-	exe_map = exe_symbols.symbols
-	exe_starts = exe_symbols.starts[:]
+	exe_addresses = exe_symbols.symbols
+	exe_symbol_starts = exe_symbols.starts[:]
 	exe_tls = exe_symbols.tls
 
 	for symbol in view.symbols {
@@ -110,7 +110,7 @@ load_exe_symbols :: proc(exe_path: string) {
 exe_tls_offset :: proc(name: string, keys: Static_Keys = nil) -> (offset: i64, ok: bool) {
 	@(static) delta: i64
 	@(static) have_delta: bool
-	key := data_key(keys, name)
+	key := stable_key(keys, name)
 	if key == "" {
 		return
 	}
@@ -199,7 +199,7 @@ page_free :: proc(mem: rawptr, size: int) {
 	linux.munmap(mem, uint(size))
 }
 
-commit_at :: proc(start: uintptr, size: int) -> bool {
+commit_pages_at :: proc(start: uintptr, size: int) -> bool {
 	for page := mem.align_backward_uintptr(start, PAGE_SIZE); page < start + uintptr(size); page += PAGE_SIZE {
 		if page in own_pages {
 			continue
@@ -234,22 +234,22 @@ STOP_WAIT_ATTEMPTS :: 2000
 UCONTEXT_PC :: 40 + 16 * 8
 
 Stop_Entry :: struct {
-	tid:      i32, // 0 once the thread is gone
-	acked:    u32, // the stop generation that the thread acknowledged
-	pc:       uintptr,
-	unpaused: bool, // it blocks the signal, so it keeps running
+	tid:              i32, // 0 once the thread is gone
+	acked_generation: u32, // the stop generation that the thread acknowledged
+	pc:               uintptr,
+	unpaused:         bool, // it blocks the signal, so it keeps running
 }
 
 stop: struct {
-	entries:   [MAX_STOPPED]Stop_Entry,
-	count:     int,
-	gen:       u32,           // the current stop
-	released:  sync.Futex,    // stopped threads wait until it reaches their generation
-	installed: bool,
+	entries:    [MAX_STOPPED]Stop_Entry,
+	count:      int,
+	generation: u32,           // the current stop
+	released:   sync.Futex,    // stopped threads wait until it reaches their generation
+	installed:  bool,
 }
 
 stop_handler :: proc "c" (signal: posix.Signal, info: ^posix.siginfo_t, ucontext: rawptr) {
-	generation := sync.atomic_load(&stop.gen)
+	generation := sync.atomic_load(&stop.generation)
 	if i32(u32(sync.atomic_load(&stop.released)) - generation) >= 0 {
 		return // late, from a stop that is over
 	}
@@ -260,7 +260,7 @@ stop_handler :: proc "c" (signal: posix.Signal, info: ^posix.siginfo_t, ucontext
 	for &entry in stop.entries[:listed] {
 		if sync.atomic_load(&entry.tid) == thread_id {
 			entry.pc = (^uintptr)(uintptr(ucontext) + UCONTEXT_PC)^
-			sync.atomic_store(&entry.acked, generation)
+			sync.atomic_store(&entry.acked_generation, generation)
 			found = true
 			break
 		}
@@ -294,12 +294,12 @@ install_stop_handler :: proc() -> bool {
 	return true
 }
 
-suspend_others :: proc() -> bool {
+suspend_other_threads :: proc() -> bool {
 	install_stop_handler() or_return
 	wait_for_handlers()
-	generation := stop.gen + 1
+	generation := stop.generation + 1
 	sync.atomic_store(&stop.count, 0)
-	sync.atomic_store(&stop.gen, generation)
+	sync.atomic_store(&stop.generation, generation)
 
 	pid := linux.getpid()
 	self_tid := i32(linux.gettid())
@@ -362,7 +362,7 @@ signal_new_threads :: proc(pid: linux.Pid, self_tid: i32, generation: u32) -> (a
 
 			entry := &stop.entries[stop.count]
 			unpaused := blocks_stop_signal(thread_id)
-			entry.acked, entry.pc, entry.unpaused = unpaused ? generation : 0, 0, unpaused
+			entry.acked_generation, entry.pc, entry.unpaused = unpaused ? generation : 0, 0, unpaused
 			sync.atomic_store(&entry.tid, thread_id)
 			sync.atomic_store(&stop.count, stop.count + 1)
 
@@ -386,7 +386,7 @@ wait_for_acks :: proc(pid: linux.Pid, generation: u32) -> bool {
 		all_acked := true
 		for &entry in stop.entries[:stop.count] {
 			thread_id := sync.atomic_load(&entry.tid)
-			if thread_id == 0 || sync.atomic_load(&entry.acked) == generation {
+			if thread_id == 0 || sync.atomic_load(&entry.acked_generation) == generation {
 				continue
 			}
 			if linux.tgkill(pid, linux.Pid(thread_id), linux.Signal(0)) == .ESRCH {
@@ -433,16 +433,16 @@ blocks_stop_signal :: proc(thread_id: i32) -> bool {
 	return parsed && blocked_mask & (1 << uint(LIVEPATCH_SIGNAL - 1)) != 0
 }
 
-ip_conflicts :: proc(unwritten: []^Redirect_Site) -> bool {
+any_thread_in_unwritten_site :: proc(unwritten_sites: []^Redirect_Site) -> bool {
 	for &entry in stop.entries[:stop.count] {
-		if sync.atomic_load(&entry.tid) != 0 && !entry.unpaused && in_unwritten_site(entry.pc, unwritten) {
+		if sync.atomic_load(&entry.tid) != 0 && !entry.unpaused && in_unwritten_site(entry.pc, unwritten_sites) {
 			return true
 		}
 	}
 	return false
 }
 
-unpaused_threads :: proc() -> (count: int) {
+unpaused_thread_count :: proc() -> (count: int) {
 	for entry in stop.entries[:stop.count] {
 		if entry.unpaused && entry.tid != 0 {
 			count += 1
@@ -451,8 +451,8 @@ unpaused_threads :: proc() -> (count: int) {
 	return
 }
 
-resume_all :: proc() {
-	sync.atomic_store(&stop.released, sync.Futex(stop.gen))
+resume_other_threads :: proc() {
+	sync.atomic_store(&stop.released, sync.Futex(stop.generation))
 	sync.futex_broadcast(&stop.released)
 }
 
@@ -533,7 +533,7 @@ find_linker :: proc() -> (path, flags: string, ok: bool) {
 	search := LINKER_SEARCH
 	names := []string{choice} if choice != "" else search[:]
 	for name in names {
-		path = name if strings.contains(name, "/") else on_path(name) or_continue
+		path = name if strings.contains(name, "/") else find_on_path(name) or_continue
 		process_desc := os.Process_Desc{command = []string{path, "--version"}}
 		_, stdout, _, exec_err := os.process_exec(process_desc, context.temp_allocator)
 		if exec_err != nil {
@@ -551,7 +551,7 @@ find_linker :: proc() -> (path, flags: string, ok: bool) {
 	return
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged_Symbols) -> (module: Patch_Module, err: Error) {
 	defer if err != nil {
 		page_free(rawptr(base), reserved)
 	}

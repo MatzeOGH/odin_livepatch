@@ -105,7 +105,7 @@ page_free :: proc(mem: rawptr, size: int) {
 	win.VirtualFree(mem, 0, win.MEM_RELEASE)
 }
 
-commit_at :: proc(start: uintptr, size: int) -> bool {
+commit_pages_at :: proc(start: uintptr, size: int) -> bool {
 	for page := mem.align_backward_uintptr(start, 0x1000); page < start + uintptr(size); page += 0x1000 {
 		info: win.MEMORY_BASIC_INFORMATION
 		if win.VirtualQuery(rawptr(page), &info, size_of(info)) == 0 {
@@ -151,10 +151,10 @@ Stopped_Thread :: struct {
 }
 
 // Fixed capacity: a stopped thread can hold the heap lock, so the pause must not allocate
-stopped: [dynamic; MAX_STOPPED]Stopped_Thread
+stopped_threads: [dynamic; MAX_STOPPED]Stopped_Thread
 
-suspend_others :: proc() -> bool {
-	clear(&stopped)
+suspend_other_threads :: proc() -> bool {
+	clear(&stopped_threads)
 	for {
 		added := suspend_new_threads() or_return
 		if !added {
@@ -167,7 +167,7 @@ suspend_new_threads :: proc() -> (added, fits: bool) {
 	ACCESS :: win.THREAD_SUSPEND_RESUME | win.THREAD_GET_CONTEXT | win.THREAD_QUERY_LIMITED_INFORMATION
 
 	is_stopped :: proc(id: win.DWORD) -> bool {
-		for thread in stopped[:] {
+		for thread in stopped_threads[:] {
 			if thread.id == id {
 				return true
 			}
@@ -189,12 +189,12 @@ suspend_new_threads :: proc() -> (added, fits: bool) {
 		if thread_id == self_id || is_stopped(thread_id) {
 			continue
 		}
-		if len(stopped) == MAX_STOPPED {
+		if len(stopped_threads) == MAX_STOPPED {
 			fits = false
 			continue
 		}
 		win.SuspendThread(current)
-		append(&stopped, Stopped_Thread{current, thread_id})
+		append(&stopped_threads, Stopped_Thread{current, thread_id})
 		kept, added = true, true
 	}
 	if current != nil && !kept {
@@ -203,8 +203,8 @@ suspend_new_threads :: proc() -> (added, fits: bool) {
 	return
 }
 
-ip_conflicts :: proc(unwritten: []^Redirect_Site) -> bool {
-	for thread in stopped[:] {
+any_thread_in_unwritten_site :: proc(unwritten_sites: []^Redirect_Site) -> bool {
+	for thread in stopped_threads[:] {
 		thread_context: win.CONTEXT
 		thread_context.ContextFlags = CONTEXT_CONTROL
 		if !win.GetThreadContext(thread.handle, &thread_context) {
@@ -215,23 +215,23 @@ ip_conflicts :: proc(unwritten: []^Redirect_Site) -> bool {
 			}
 			return true // an unknown RIP can be in a site
 		}
-		if in_unwritten_site(uintptr(thread_context.Rip), unwritten) {
+		if in_unwritten_site(uintptr(thread_context.Rip), unwritten_sites) {
 			return true
 		}
 	}
 	return false
 }
 
-unpaused_threads :: proc() -> int {
+unpaused_thread_count :: proc() -> int {
 	return 0
 }
 
-resume_all :: proc() {
-	#reverse for thread in stopped[:] {
+resume_other_threads :: proc() {
+	#reverse for thread in stopped_threads[:] {
 		win.ResumeThread(thread.handle)
 		win.CloseHandle(thread.handle)
 	}
-	clear(&stopped)
+	clear(&stopped_threads)
 }
 
 debugger_attached :: proc() -> bool {
@@ -282,7 +282,7 @@ run_linker :: proc(objects: []Loaded_Object, absolute_object_path, stem: string,
 	return run_linker_command({linker_path, strings.concatenate({"@", response_path}, context.temp_allocator)})
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged_Symbols) -> (module: Patch_Module, err: Error) {
 	dll_path := strings.concatenate({stem, ".dll"}, context.temp_allocator)
 	map_path := strings.concatenate({stem, ".map"}, context.temp_allocator)
 	dll := win.LoadLibraryExW(win.utf8_to_wstring(dll_path), nil, {})

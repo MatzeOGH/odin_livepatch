@@ -6,56 +6,56 @@ import "core:os"
 import "core:time"
 
 // Each attempt that fails the RIP check waits 1 ms
-MAX_ATTEMPTS :: 100
+MAX_SUSPEND_ATTEMPTS :: 100
 
-code_error: os.Error // of the last failed write to the exe code
+code_write_error: os.Error // of the last failed write to the exe code
 
 // Returns false with no code change if the threads do not stop or a write fails.
-commit :: proc(merged: Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []Type_Change) -> (ok: bool) {
-	code_error = nil
+commit_patch :: proc(merged: Merged_Symbols, pre_hooks, post_hooks: []Patch_Hook, changed_types: []Type_Change) -> (ok: bool) {
+	code_write_error = nil
 	// Pointers into sites: nothing is added to it before this procedure returns
 	redirect_sites := make([]^Redirect_Site, len(merged.redirects), context.temp_allocator)
-	unwritten := make([dynamic]^Redirect_Site, 0, len(merged.redirects), context.temp_allocator)
+	unwritten_sites := make([dynamic]^Redirect_Site, 0, len(merged.redirects), context.temp_allocator)
 	for redirect, i in merged.redirects {
-		redirect_site := (&sites[redirect.from]) or_return
+		redirect_site := (&sites_by_entry[redirect.from]) or_return
 		redirect_sites[i] = redirect_site
 		if !redirect_site.written {
-			append(&unwritten, redirect_site)
+			append(&unwritten_sites, redirect_site)
 		}
 	}
 
 	exe_type_table: ^[]^runtime.Type_Info
-	if merged.type_table_new != nil {
+	if merged.new_type_table != nil {
 		if address, found := exe_symbol_address("runtime::type_table"); found {
 			exe_type_table = (^[]^runtime.Type_Info)(address)
 		}
 	}
 
 	suspended := false
-	for _ in 0 ..< MAX_ATTEMPTS {
-		if suspend_others() && !ip_conflicts(unwritten[:]) {
+	for _ in 0 ..< MAX_SUSPEND_ATTEMPTS {
+		if suspend_other_threads() && !any_thread_in_unwritten_site(unwritten_sites[:]) {
 			suspended = true
 			break
 		}
-		resume_all()
+		resume_other_threads()
 		time.sleep(time.Millisecond)
 	}
 	if !suspended {
 		return false
 	}
-	fire_hooks(pre_hooks, changed)
+	fire_hooks(pre_hooks, changed_types)
 
-	// Targets of new jumps, before write_sites
+	// Targets of new jumps, before write_redirect_sites
 	for redirect, i in merged.redirects {
 		if !redirect_sites[i].written {
 			write_trampoline_target(redirect_sites[i].trampoline, redirect.body)
 		}
 	}
-	if !write_sites(unwritten[:]) {
-		resume_all()
+	if !write_redirect_sites(unwritten_sites[:]) {
+		resume_other_threads()
 		return false
 	}
-	// Targets of existing jumps, after write_sites: it can fail
+	// Targets of existing jumps, after write_redirect_sites: it can fail
 	for redirect, i in merged.redirects {
 		write_trampoline_target(redirect_sites[i].trampoline, redirect.body)
 	}
@@ -64,16 +64,16 @@ commit :: proc(merged: Merged, pre_hooks, post_hooks: []Patch_Hook, changed: []T
 	}
 	// Old exe code then also sees the new types
 	if exe_type_table != nil {
-		exe_type_table^ = (^[]^runtime.Type_Info)(merged.type_table_new)^
+		exe_type_table^ = (^[]^runtime.Type_Info)(merged.new_type_table)^
 	}
-	fire_hooks(post_hooks, changed)
-	resume_all()
+	fire_hooks(post_hooks, changed_types)
+	resume_other_threads()
 	return true
 }
 
-in_unwritten_site :: proc(pc: uintptr, unwritten: []^Redirect_Site) -> bool {
-	for redirect_site in unwritten {
-		site := uintptr(redirect_site.site)
+in_unwritten_site :: proc(pc: uintptr, unwritten_sites: []^Redirect_Site) -> bool {
+	for redirect_site in unwritten_sites {
+		site := uintptr(redirect_site.address)
 		if pc >= site && pc < site + REDIRECT_SIZE {
 			return true
 		}

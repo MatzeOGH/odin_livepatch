@@ -105,8 +105,8 @@ load_exe_symbols :: proc(exe_path: string) {
 
 	exe_symbols := read_macho_symbols(view, exe_slide)
 	slice.sort(exe_symbols.starts[:])
-	exe_map = exe_symbols.symbols
-	exe_starts = exe_symbols.starts[:]
+	exe_addresses = exe_symbols.symbols
+	exe_symbol_starts = exe_symbols.starts[:]
 }
 
 is_page_zero :: proc(segment: ^Segment_Command_64) -> bool {
@@ -138,7 +138,7 @@ make_exe_writable :: proc() -> Error {
 	}
 	page := mem.align_backward_uintptr(uintptr(rawptr(make_exe_writable)), PAGE_SIZE)
 	if !replace_code(page, PAGE_SIZE, nil) {
-		return Commit_Failed{os_error = code_error}
+		return Commit_Failed{os_error = code_write_error}
 	}
 	return nil
 }
@@ -147,13 +147,13 @@ make_exe_writable :: proc() -> Error {
 replace_code :: proc(start, size: uintptr, redirect_sites: []^Redirect_Site) -> bool {
 	code := posix.mmap(nil, uint(size), PROT_RW, {.PRIVATE, .ANONYMOUS})
 	if code == posix.MAP_FAILED {
-		code_error = errno_error()
+		code_write_error = errno_error()
 		return false
 	}
 	defer posix.munmap(code, uint(size))
 	runtime.mem_copy_non_overlapping(code, rawptr(start), int(size))
 	for redirect_site in redirect_sites {
-		(^u32)(uintptr(code) + uintptr(redirect_site.site) - start)^ = site_word(redirect_site^)
+		(^u32)(uintptr(code) + uintptr(redirect_site.address) - start)^ = branch_instruction(redirect_site^)
 	}
 	return replace_pages(start, size, code)
 }
@@ -161,7 +161,7 @@ replace_code :: proc(start, size: uintptr, redirect_sites: []^Redirect_Site) -> 
 // One remap: all or nothing
 replace_pages :: proc(start, size: uintptr, code: rawptr) -> bool {
 	if posix.mprotect(code, uint(size), PROT_RX) != .OK {
-		code_error = errno_error()
+		code_write_error = errno_error()
 		return false
 	}
 	target := u64(start)
@@ -170,7 +170,7 @@ replace_pages :: proc(start, size: uintptr, code: rawptr) -> bool {
 	result := darwin.mach_vm_remap(task, &target, u64(size), 0, transmute(i32)(darwin.VM_FLAGS_FIXED | {.Overwrite}),
 	                               task, u64(uintptr(code)), true, &current, &maximum, .Copy)
 	if result != .Success || target != u64(start) {
-		code_error = os.Platform_Error(i32(result)) // a kern_return_t, not an errno
+		code_write_error = os.Platform_Error(i32(result)) // a kern_return_t, not an errno
 		return false
 	}
 	sys_icache_invalidate(rawptr(start), uint(size))
@@ -229,7 +229,7 @@ next_gap :: proc(cursor: ^uintptr, hi: uintptr) -> (start, end: uintptr, ok: boo
 }
 
 // Allocates in the free range nearest to the exe
-alloc_in_gap :: proc(lo, hi: uintptr, size: int, commit: bool) -> rawptr {
+alloc_in_nearest_gap :: proc(lo, hi: uintptr, size: int, commit: bool) -> rawptr {
 	Candidate :: struct {
 		address, distance: uintptr,
 	}
@@ -301,12 +301,12 @@ errno_error :: proc() -> os.Error {
 MAX_STOPPED :: 1024
 
 // Fixed capacity: a stopped thread can hold the heap lock, so the pause must not allocate
-stopped: [dynamic; MAX_STOPPED]darwin.thread_act_t
+stopped_threads: [dynamic; MAX_STOPPED]darwin.thread_act_t
 
-suspend_others :: proc() -> bool {
+suspend_other_threads :: proc() -> bool {
 	task := darwin.mach_task_self()
 	self := pthread_mach_thread_np(posix.pthread_self())
-	clear(&stopped)
+	clear(&stopped_threads)
 	for {
 		list: darwin.thread_list_t
 		count: u32
@@ -316,11 +316,11 @@ suspend_others :: proc() -> bool {
 		added, fits := false, true
 		for thread in list[:count] {
 			kept := false
-			if thread != self && !slice.contains(stopped[:], thread) {
-				if len(stopped) == MAX_STOPPED {
+			if thread != self && !slice.contains(stopped_threads[:], thread) {
+				if len(stopped_threads) == MAX_STOPPED {
 					fits = false
 				} else if thread_suspend(thread) == 0 {
-					append(&stopped, thread)
+					append(&stopped_threads, thread)
 					kept, added = true, true
 				}
 			}
@@ -338,21 +338,21 @@ suspend_others :: proc() -> bool {
 	}
 }
 
-ip_conflicts :: proc(unwritten: []^Redirect_Site) -> bool {
+any_thread_in_unwritten_site :: proc(unwritten_sites: []^Redirect_Site) -> bool {
 	return false
 }
 
-unpaused_threads :: proc() -> int {
+unpaused_thread_count :: proc() -> int {
 	return 0
 }
 
-resume_all :: proc() {
+resume_other_threads :: proc() {
 	task := darwin.mach_task_self()
-	for thread in stopped[:] {
+	for thread in stopped_threads[:] {
 		thread_resume(thread)
 		darwin.mach_port_deallocate(task, u32(thread))
 	}
-	clear(&stopped)
+	clear(&stopped_threads)
 }
 
 debugger_attached :: proc() -> bool {
@@ -374,7 +374,7 @@ debugger_attached :: proc() -> bool {
 make_dsym :: proc(module_path, stem: string) -> (dwarf: []byte, ok: bool) {
 	tool := "/usr/bin/dsymutil" // the one of the Xcode command line tools
 	if !os.exists(tool) {
-		tool = on_path("dsymutil") or_return
+		tool = find_on_path("dsymutil") or_return
 	}
 	bundle := strings.concatenate({stem, ".dSYM"}, context.temp_allocator)
 	state, _, _, exec_err := os.process_exec({command = {tool, module_path, "-o", bundle}}, context.temp_allocator)
@@ -389,14 +389,14 @@ make_dsym :: proc(module_path, stem: string) -> (dwarf: []byte, ok: bool) {
 
 // The module has its own copy of each kept variable, which the code does not use. The debug info
 // gives the address of that copy. This changes it to the live address, so lldb shows the live value.
-bind_debug_info :: proc(dwarf: []byte, module: Macho_View, merged: Merged) {
+bind_debug_info :: proc(dwarf: []byte, module: Macho_View, merged: Merged_Symbols) {
 	live_addresses := make(map[u64]u64, context.temp_allocator) // address of the copy -> live address
 	for symbol in module.symbols {
 		section := macho_symbol_section(module, symbol)
 		if section == nil || !section_holds_variables(section) {
 			continue
 		}
-		if live, kept := merged.defs[macho_symbol_name(module, symbol)]; kept {
+		if live, kept := merged.bound_addresses[macho_symbol_name(module, symbol)]; kept {
 			live_addresses[symbol.n_value] = u64(uintptr(live))
 		}
 	}
@@ -526,10 +526,10 @@ find_ld64_lld :: proc() -> (path: string, ok: bool) {
 			return candidate, true
 		}
 	}
-	return on_path("ld64.lld")
+	return find_on_path("ld64.lld")
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged_Symbols) -> (module: Patch_Module, err: Error) {
 	defer if err != nil {
 		page_free(rawptr(base), reserved)
 	}

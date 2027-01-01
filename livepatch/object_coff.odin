@@ -39,12 +39,12 @@ next_object_symbol :: proc(object: Loaded_Object, cursor: ^int) -> (symbol: Obje
 
 	def_section := coff_symbol_section(coff_symbol)
 	if def_section > 0 {
-		symbol.provides = coff_symbol.storage_class == .EXTERNAL
+		symbol.exported = coff_symbol.storage_class == .EXTERNAL
 	} else if def_section == 0 {
 		// A weak external defines its name through its default, the tag symbol.
 		aux, weak := coff_weak_external_aux(object.data, view.symbol_table_offset, symbol_index, coff_symbol)
 		if weak && int(aux.tag_index) < view.symbol_count {
-			symbol.provides = true
+			symbol.exported = true
 			def_section = coff_symbol_section(coff_symbol_at(object.data, view.symbol_table_offset, int(aux.tag_index)))
 		} else if coff_symbol.storage_class == .EXTERNAL {
 			symbol.kind = .Undefined
@@ -84,7 +84,7 @@ needs_near_address :: proc(refs: Near_References, name: string) -> bool {
 	return true
 }
 
-absolute_symbols_object :: proc(merged: Merged) -> []byte {
+absolute_symbols_object :: proc(merged: Merged_Symbols) -> []byte {
 	cell_count := len(merged.debug_cells)
 	symbol_count := len(merged.aliases) + len(merged.call_aliases) + len(merged.externals) + cell_count
 	string_table_size := 4
@@ -112,7 +112,7 @@ absolute_symbols_object :: proc(merged: Merged) -> []byte {
 	}
 
 	for name, alias in merged.aliases {
-		add_absolute_symbol(&symbols, &string_table, alias, merged.defs[name])
+		add_absolute_symbol(&symbols, &string_table, alias, merged.bound_addresses[name])
 	}
 	for name, alias in merged.call_aliases {
 		add_absolute_symbol(&symbols, &string_table, alias, call_target(merged, name))
@@ -145,7 +145,7 @@ absolute_symbols_object :: proc(merged: Merged) -> []byte {
 	return out
 }
 
-startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged) -> string {
+startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symbols) -> string {
 	if len(merged.new_globals) == 0 {
 		return ""
 	}

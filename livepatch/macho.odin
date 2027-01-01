@@ -290,7 +290,7 @@ macho_is_code :: proc(section: ^Section_64) -> bool {
 }
 
 Macho_Symbols :: struct {
-	symbols: map[string]uintptr, // stable key (data_key) -> live address
+	symbols: map[string]uintptr, // stable_key -> live address
 	starts:  [dynamic]uintptr,   // live address of every symbol
 }
 
@@ -304,7 +304,7 @@ read_macho_symbols :: proc(view: Macho_View, slide: uintptr, stable_keys := true
 		for symbol in view.symbols {
 			append(&names, macho_symbol_name(view, symbol))
 		}
-		keys = static_keys_make(names[:])
+		keys = make_static_keys(names[:])
 	}
 
 	ambiguous := make(map[string]bool, context.temp_allocator)
@@ -321,7 +321,7 @@ read_macho_symbols :: proc(view: Macho_View, slide: uintptr, stable_keys := true
 		if macho_is_temporary(raw_name) {
 			continue
 		}
-		index_add(&out.symbols, &ambiguous, data_key(keys, raw_name[1:]), live, allocator)
+		add_unambiguous_symbol(&out.symbols, &ambiguous, stable_key(keys, raw_name[1:]), live, allocator)
 	}
 	return
 }

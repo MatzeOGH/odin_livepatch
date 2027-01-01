@@ -8,7 +8,7 @@ import "core:slice"
 diff_types :: proc(old_table, new_table: []^runtime.Type_Info) -> []Type_Change {
 	old_by_name := named_types(old_table)
 	new_by_name := named_types(new_table)
-	changed := make([dynamic]Type_Change, context.temp_allocator)
+	changed_types := make([dynamic]Type_Change, context.temp_allocator)
 
 	for new_type in new_table {
 		if new_type == nil {
@@ -19,17 +19,17 @@ diff_types :: proc(old_table, new_table: []^runtime.Type_Info) -> []Type_Change 
 		old_types := (old_by_name[name] or_continue)[:]
 		new_types := new_by_name[name][:]
 		if len(old_types) != len(new_types) {
-			old_types, new_types = in_file(old_types, file_of(new_type)), in_file(new_types, file_of(new_type))
+			old_types, new_types = types_in_file(old_types, file_of(new_type)), types_in_file(new_types, file_of(new_type))
 			if len(old_types) != len(new_types) {
 				continue
 			}
 		}
 		old_type := old_types[slice.linear_search(new_types, new_type) or_else 0]
 		if !types_equal(old_type, new_type) {
-			append(&changed, Type_Change{name = named.name, old = old_type, new = new_type})
+			append(&changed_types, Type_Change{name = named.name, old = old_type, new = new_type})
 		}
 	}
-	return changed[:]
+	return changed_types[:]
 }
 
 named_types :: proc(table: []^runtime.Type_Info) -> map[Type_Name][dynamic]^runtime.Type_Info {
@@ -70,7 +70,7 @@ file_of :: proc(type_info: ^runtime.Type_Info) -> string {
 	return loc.file_path if loc != nil else ""
 }
 
-in_file :: proc(types: []^runtime.Type_Info, file: string) -> []^runtime.Type_Info {
+types_in_file :: proc(types: []^runtime.Type_Info, file: string) -> []^runtime.Type_Info {
 	start := 0
 	for start < len(types) && file_of(types[start]) != file {
 		start += 1
@@ -83,7 +83,7 @@ in_file :: proc(types: []^runtime.Type_Info, file: string) -> []^runtime.Type_In
 }
 
 // Only a named type can make a cycle, so an unnamed pointee is compared in full.
-elem_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
+elem_types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 	left_named, left_is_named := named_of(left)
 	right_named, right_is_named := named_of(right)
 	if left_is_named || right_is_named {
@@ -133,31 +133,31 @@ types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 
 	case ^runtime.Type_Info_Pointer:
 		right_variant := right.variant.(^runtime.Type_Info_Pointer) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Multi_Pointer:
 		right_variant := right.variant.(^runtime.Type_Info_Multi_Pointer) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Soa_Pointer:
 		right_variant := right.variant.(^runtime.Type_Info_Soa_Pointer) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Dynamic_Array:
 		right_variant := right.variant.(^runtime.Type_Info_Dynamic_Array) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Slice:
 		right_variant := right.variant.(^runtime.Type_Info_Slice) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Fixed_Capacity_Dynamic_Array:
 		right_variant := right.variant.(^runtime.Type_Info_Fixed_Capacity_Dynamic_Array) or_return
-		return left_variant.capacity == right_variant.capacity && elem_equal(left_variant.elem, right_variant.elem)
+		return left_variant.capacity == right_variant.capacity && elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Map:
 		right_variant := right.variant.(^runtime.Type_Info_Map) or_return
-		return elem_equal(left_variant.key, right_variant.key) && elem_equal(left_variant.value, right_variant.value)
+		return elem_types_equal(left_variant.key, right_variant.key) && elem_types_equal(left_variant.value, right_variant.value)
 
 	case ^runtime.Type_Info_Procedure:
 		right_variant := right.variant.(^runtime.Type_Info_Procedure) or_return

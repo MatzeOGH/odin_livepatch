@@ -28,7 +28,7 @@ remove_objects :: proc(dir: string) {
 	}
 }
 
-read_all :: proc(dir: string) -> (objs: []Loaded_Object, ok: bool) {
+read_objects :: proc(dir: string) -> (objects: []Loaded_Object, ok: bool) {
 	entries, dir_err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if dir_err != nil {
 		return
@@ -57,7 +57,7 @@ object_archive_path :: proc(dir: string) -> string {
 
 write_objects :: proc(dir: string, objects: []Loaded_Object) -> bool {
 	when ODIN_OS == .Windows {
-		return os.write_entire_file(object_archive_path(dir), archive_make(objects)) == nil
+		return os.write_entire_file(object_archive_path(dir), make_archive(objects)) == nil
 	} else {
 		for object in objects {
 			if os.write_entire_file(object.path, object.out) != nil {
@@ -68,7 +68,7 @@ write_objects :: proc(dir: string, objects: []Loaded_Object) -> bool {
 	}
 }
 
-archive_make :: proc(objects: []Loaded_Object) -> []byte {
+make_archive :: proc(objects: []Loaded_Object) -> []byte {
 	member :: proc(archive: ^strings.Builder, name: string, data: []byte) {
 		fmt.sbprintf(archive, "%-16s%-12d%-6d%-6d%-8d%-10d`\n", name, 0, 0, 0, 644, len(data))
 		strings.write_bytes(archive, data)

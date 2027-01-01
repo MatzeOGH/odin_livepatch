@@ -7,32 +7,32 @@ import "core:slice"
 import "core:strings"
 
 Redirect_Site :: struct {
-	site:       rawptr,
-	trampoline: rawptr,
-	call:       rawptr,
-	written:    bool,
+	address:     rawptr, // of the jump: the entry, or after a first instruction that stays
+	trampoline:  rawptr,
+	call_target: rawptr, // where a direct call from the patch goes
+	written:     bool,
 }
 
-sites: map[rawptr]Redirect_Site // keyed by the exe entry
+sites_by_entry: map[rawptr]Redirect_Site // by exe entry
 
-call_target :: proc(merged: Merged, name: string) -> rawptr {
-	address := merged.defs[name]
-	if redirect_site, found := sites[address]; found {
-		return redirect_site.call
+call_target :: proc(merged: Merged_Symbols, name: string) -> rawptr {
+	address := merged.bound_addresses[name]
+	if redirect_site, found := sites_by_entry[address]; found {
+		return redirect_site.call_target
 	}
 	return address // a slot, or a procedure without a redirect
 }
 
-prepare_redirects :: proc(merged: Merged) -> Error {
+prepare_redirects :: proc(merged: Merged_Symbols) -> Error {
 	failed := make([dynamic]string, context.temp_allocator)
 	for redirect in merged.redirects {
-		if redirect.from in sites {
+		if redirect.from in sites_by_entry {
 			continue
 		}
-		planned, result := plan_site(redirect.from)
+		planned, result := plan_redirect_site(redirect.from)
 		switch result {
 		case .Ok:
-			sites[redirect.from] = planned
+			sites_by_entry[redirect.from] = planned
 		case .Breakpoint:
 			append(&failed, redirect.name)
 		case .No_Memory:
@@ -64,7 +64,7 @@ Slot_Kind :: enum {
 	Got,       // the cell of a GOT load (macOS)
 }
 
-slot_for :: proc(kind: Slot_Kind, name: string) -> rawptr {
+get_or_add_slot :: proc(kind: Slot_Kind, name: string) -> rawptr {
 	if slot, found := slots[{kind, name}]; found {
 		return slot
 	}
@@ -75,12 +75,12 @@ slot_for :: proc(kind: Slot_Kind, name: string) -> rawptr {
 	return slot
 }
 
-exe_room :: proc(entry: rawptr) -> int {
+room_before_next_symbol :: proc(entry: rawptr) -> int {
 	address := uintptr(entry)
 	room := exe_section_end(address) - int(address)
-	next, _ := slice.binary_search(exe_starts, address + 1)
-	if next < len(exe_starts) {
-		room = min(room, int(exe_starts[next] - address))
+	next, _ := slice.binary_search(exe_symbol_starts, address + 1)
+	if next < len(exe_symbol_starts) {
+		room = min(room, int(exe_symbol_starts[next] - address))
 	}
 	return max(room, 0)
 }
@@ -109,7 +109,7 @@ alloc_near :: proc(size: int, commit := true, reach := BRANCH_REACH) -> rawptr {
 		return nil
 	}
 	when ODIN_OS == .Darwin {
-		return alloc_in_gap(lo, hi, size, commit)
+		return alloc_in_nearest_gap(lo, hi, size, commit)
 	} else {
 		return alloc_at_steps(lo, hi, size, commit)
 	}

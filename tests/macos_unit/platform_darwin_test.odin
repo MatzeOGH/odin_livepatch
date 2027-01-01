@@ -27,21 +27,21 @@ test_find_linker :: proc(t: ^testing.T) {
 
 @(test)
 test_undo_of :: proc(t: ^testing.T) {
-	undo, keepable := lp.undo_of(0xD100_C3FF) // sub sp, sp, #0x30
+	undo, keepable := lp.stack_undo_of(0xD100_C3FF) // sub sp, sp, #0x30
 	testing.expect(t, keepable)
 	testing.expect_value(t, undo, 0x30)
-	undo, keepable = lp.undo_of(0xD140_07FF) // sub sp, sp, #1, lsl #12
+	undo, keepable = lp.stack_undo_of(0xD140_07FF) // sub sp, sp, #1, lsl #12
 	testing.expect(t, keepable)
 	testing.expect_value(t, undo, 4096)
-	undo, keepable = lp.undo_of(0xA9BF_7BFD) // stp x29, x30, [sp, #-16]!
+	undo, keepable = lp.stack_undo_of(0xA9BF_7BFD) // stp x29, x30, [sp, #-16]!
 	testing.expect(t, keepable)
 	testing.expect_value(t, undo, 16)
-	undo, keepable = lp.undo_of(lp.NOP)
+	undo, keepable = lp.stack_undo_of(lp.NOP)
 	testing.expect(t, keepable)
 	testing.expect_value(t, undo, 0)
-	_, keepable = lp.undo_of(0x9100_03FD) // mov x29, sp: changes a register
+	_, keepable = lp.stack_undo_of(0x9100_03FD) // mov x29, sp: changes a register
 	testing.expect(t, !keepable)
-	_, keepable = lp.undo_of(0xD100_C3E0) // sub x0, sp, #0x30: changes an argument
+	_, keepable = lp.stack_undo_of(0xD100_C3E0) // sub x0, sp, #0x30: changes an argument
 	testing.expect(t, !keepable)
 }
 
@@ -82,37 +82,37 @@ test_commit_all_or_nothing :: proc(t: ^testing.T) {
 	defer delete(want)
 	testing.expect(t, posix.mprotect(memory, uint(3 * PAGE), lp.PROT_RX) == .OK)
 
-	saved_sites := lp.sites
-	defer lp.sites = saved_sites
-	lp.sites = make(map[rawptr]lp.Redirect_Site)
-	defer delete(lp.sites)
+	saved_sites := lp.sites_by_entry
+	defer lp.sites_by_entry = saved_sites
+	lp.sites_by_entry = make(map[rawptr]lp.Redirect_Site)
+	defer delete(lp.sites_by_entry)
 
 	old_body, new_body: u8
-	merged: lp.Merged
+	merged: lp.Merged_Symbols
 	defer delete(merged.redirects)
 	entries := [?]rawptr{&bytes[0], &bytes[64], &bytes[2 * PAGE + 8]} // the first is already written
 	for entry, i in entries {
-		lp.sites[entry] = {site = entry, call = entry, trampoline = lp.alloc_trampoline() or_else nil, written = i == 0}
+		lp.sites_by_entry[entry] = {address = entry, call_target = entry, trampoline = lp.alloc_trampoline() or_else nil, written = i == 0}
 		append(&merged.redirects, lp.Redirect{from = entry, body = &new_body})
 	}
-	lp.write_trampoline_target(lp.sites[entries[0]].trampoline, &old_body)
+	lp.write_trampoline_target(lp.sites_by_entry[entries[0]].trampoline, &old_body)
 
 	too_far := rawptr(uintptr(1) << 62) // mmap of the copy fails
-	lp.sites[too_far] = {site = too_far, call = too_far, trampoline = lp.alloc_trampoline() or_else nil}
+	lp.sites_by_entry[too_far] = {address = too_far, call_target = too_far, trampoline = lp.alloc_trampoline() or_else nil}
 	append(&merged.redirects, lp.Redirect{from = too_far, body = &new_body})
 
-	testing.expect(t, !lp.commit(merged, nil, nil, nil), "the commit fails")
-	testing.expect(t, lp.code_error != nil, "the error has a cause")
-	testing.expect(t, lp.slot_cell(lp.sites[entries[0]].trampoline).target == &old_body, "the old jump keeps its target")
+	testing.expect(t, !lp.commit_patch(merged, nil, nil, nil), "the commit fails")
+	testing.expect(t, lp.code_write_error != nil, "the error has a cause")
+	testing.expect(t, lp.slot_cell(lp.sites_by_entry[entries[0]].trampoline).target == &old_body, "the old jump keeps its target")
 	testing.expect(t, slice.equal(code, want), "the code is unchanged")
-	testing.expect(t, !lp.sites[entries[1]].written)
+	testing.expect(t, !lp.sites_by_entry[entries[1]].written)
 
 	pop(&merged.redirects)
-	testing.expect(t, lp.commit(merged, nil, nil, nil), "the next commit succeeds")
-	testing.expect(t, lp.slot_cell(lp.sites[entries[0]].trampoline).target == &new_body)
+	testing.expect(t, lp.commit_patch(merged, nil, nil, nil), "the next commit succeeds")
+	testing.expect(t, lp.slot_cell(lp.sites_by_entry[entries[0]].trampoline).target == &new_body)
 	for entry in entries[1:] {
-		want[(uintptr(entry) - uintptr(memory)) / 4] = lp.site_word(lp.sites[entry])
-		testing.expect(t, lp.sites[entry].written)
+		want[(uintptr(entry) - uintptr(memory)) / 4] = lp.branch_instruction(lp.sites_by_entry[entry])
+		testing.expect(t, lp.sites_by_entry[entry].written)
 	}
 	testing.expect(t, slice.equal(code, want), "only the two jumps changed")
 }

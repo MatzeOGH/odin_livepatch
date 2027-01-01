@@ -14,25 +14,25 @@ Redirect :: struct {
 // The GDB JIT interface hook (jit.odin)
 JIT_REGISTER_NAME :: "__jit_debug_register_code"
 
-Merged :: struct {
-	defs:           map[string]rawptr, // defined link name -> live address that references use
-	defined:        map[string]bool,   // external names that a patch object defines
-	externals:      map[string]rawptr, // undefined name that no object defines -> exe address
-	aliases:        map[string]string, // retargeted link name -> its `lp$N` alias
-	call_aliases:   map[string]string, // procedure link name -> its `lp$cN` alias, for direct calls
-	redirects:      [dynamic]Redirect,
-	slot_targets:   [dynamic]Redirect,
-	new_globals:    map[string]int, // writable data that this patch adds -> its size, where the object has sizes
-	no_slot:        bool,           // no stub memory for a procedure that this patch adds
-	grew:           Global_Grew,    // the first data that is larger than the storage it binds to
-	keys:           Static_Keys,    // stable keys of the statics in the patch objects
-	type_table_new: rawptr,         // the new build's runtime.type_table slice header, in the patch module
-	debug_cells:    map[string]rawptr, // `lp$r<name>` -> live address of kept data, for the debug info (Windows)
+Merged_Symbols :: struct {
+	bound_addresses:   map[string]rawptr, // defined link name -> live address that references use
+	defined_in_patch:  map[string]bool,   // external names that a patch object defines
+	externals:         map[string]rawptr, // undefined name that no object defines -> exe address
+	aliases:           map[string]string, // retargeted link name -> its `lp$N` alias
+	call_aliases:      map[string]string, // procedure link name -> its `lp$cN` alias, for direct calls
+	redirects:         [dynamic]Redirect,
+	slot_targets:      [dynamic]Redirect,
+	new_globals:       map[string]int, // writable data that this patch adds -> its size, where the object has sizes
+	slot_alloc_failed: bool,           // no stub memory for a procedure that this patch adds
+	grown_global:      Global_Grew,    // the first data that is larger than the storage it binds to
+	static_keys:       Static_Keys,    // stable keys of the statics in the patch objects
+	new_type_table:    rawptr,         // the new build's runtime.type_table slice header, in the patch module
+	debug_cells:       map[string]rawptr, // `lp$r<name>` -> live address of kept data, for the debug info (Windows)
 }
 
-merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
-	merged.defs = make(map[string]rawptr, context.temp_allocator)
-	merged.defined = make(map[string]bool, context.temp_allocator)
+merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged_Symbols) {
+	merged.bound_addresses = make(map[string]rawptr, context.temp_allocator)
+	merged.defined_in_patch = make(map[string]bool, context.temp_allocator)
 	merged.externals = make(map[string]rawptr, context.temp_allocator)
 	merged.aliases = make(map[string]string, context.temp_allocator)
 	merged.call_aliases = make(map[string]string, context.temp_allocator)
@@ -52,14 +52,14 @@ merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
 			}
 		}
 	}
-	merged.keys = static_keys_make(names[:])
+	merged.static_keys = make_static_keys(names[:])
 
 	for object in objects {
 		cursor := 0
 		for symbol in next_object_symbol(object, &cursor) {
 			name := symbol.name
-			if symbol.provides {
-				merged.defined[name] = true
+			if symbol.exported {
+				merged.defined_in_patch[name] = true
 			}
 			if symbol.kind == .Skipped || symbol.kind == .Undefined {
 				continue
@@ -73,24 +73,24 @@ merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
 			case .Code:
 				// Never redirect the patcher while it runs its procedures and its proc literals, nor the JIT interface hook
 				if strings.has_prefix(name, "livepatch::") || strings.contains(name, ANON + "livepatch:") || name == JIT_REGISTER_NAME {
-					if exe_address, found := exe_symbol_address(name, merged.keys); found {
-						merged.defs[name] = exe_address
+					if exe_address, found := exe_symbol_address(name, merged.static_keys); found {
+						merged.bound_addresses[name] = exe_address
 					}
 					continue
 				}
 				if symbol.local {
 					continue
 				}
-				if exe_address, found := exe_symbol_address(name, merged.keys); found && exe_holds_code(uintptr(exe_address)) && exe_room(exe_address) >= REDIRECT_SIZE {
-					merged.defs[name] = exe_address
+				if exe_address, found := exe_symbol_address(name, merged.static_keys); found && exe_holds_code(uintptr(exe_address)) && room_before_next_symbol(exe_address) >= REDIRECT_SIZE {
+					merged.bound_addresses[name] = exe_address
 					append(&merged.redirects, Redirect{exe_address, nil, name})
 				} else {
-					slot := slot_for(.Procedure, data_key(merged.keys, name))
+					slot := get_or_add_slot(.Procedure, stable_key(merged.static_keys, name))
 					if slot == nil {
-						merged.no_slot = true
+						merged.slot_alloc_failed = true
 						return
 					}
-					merged.defs[name] = slot
+					merged.bound_addresses[name] = slot
 					append(&merged.slot_targets, Redirect{slot, nil, name})
 				}
 			case .Data:
@@ -104,19 +104,19 @@ merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
 				}
 				// Data that was `@(rodata)` in the exe gets storage of its own: the exe copy is read-only
 				storage: rawptr
-				if exe_address, found := exe_symbol_address(name, merged.keys); found && exe_holds_variable(uintptr(exe_address)) {
+				if exe_address, found := exe_symbol_address(name, merged.static_keys); found && exe_holds_variable(uintptr(exe_address)) {
 					storage = exe_address
-				} else if stored, in_store := global_store[data_key(merged.keys, name)]; in_store {
+				} else if stored, in_store := added_globals[stable_key(merged.static_keys, name)]; in_store {
 					storage = stored
 				}
 				if storage == nil {
 					merged.new_globals[name] = symbol.size
 					continue
 				}
-				merged.defs[name] = storage
+				merged.bound_addresses[name] = storage
 				// Larger data would write past its storage, into the next variable
-				if known := variable_sizes[uintptr(storage)]; known > 0 && symbol.size > known && merged.grew.name == "" {
-					merged.grew = {name, known, symbol.size}
+				if known := variable_sizes[uintptr(storage)]; known > 0 && symbol.size > known && merged.grown_global.name == "" {
+					merged.grown_global = {name, known, symbol.size}
 				}
 			}
 		}
@@ -124,7 +124,7 @@ merge_symbols :: proc(objects: []Loaded_Object) -> (merged: Merged) {
 	return
 }
 
-resolve_externals :: proc(objects: []Loaded_Object, merged: ^Merged) -> Error {
+resolve_externals :: proc(objects: []Loaded_Object, merged: ^Merged_Symbols) -> Error {
 	near_refs: Near_References
 	have_near_refs := false
 
@@ -137,11 +137,11 @@ resolve_externals :: proc(objects: []Loaded_Object, merged: ^Merged) -> Error {
 			}
 
 			name := symbol.name
-			if name in merged.defs || name in merged.defined || name in merged.externals {
+			if name in merged.bound_addresses || name in merged.defined_in_patch || name in merged.externals {
 				continue
 			}
 
-			address, found := exe_symbol_address(name, merged.keys)
+			address, found := exe_symbol_address(name, merged.static_keys)
 			if !found {
 				address, found = loaded_export(name)
 			}
@@ -156,7 +156,7 @@ resolve_externals :: proc(objects: []Loaded_Object, merged: ^Merged) -> Error {
 				}
 
 				if needs_near_address(near_refs, name) {
-					slot := slot_for(.Far, name)
+					slot := get_or_add_slot(.Far, name)
 					if slot == nil {
 						return Load_Failed{kind = .No_Stub_Memory, os_error = last_alloc_error()}
 					}
@@ -170,7 +170,7 @@ resolve_externals :: proc(objects: []Loaded_Object, merged: ^Merged) -> Error {
 	return nil
 }
 
-alias_in :: proc(aliases: ^map[string]string, prefix, name: string) -> string {
+get_or_add_alias :: proc(aliases: ^map[string]string, prefix, name: string) -> string {
 	if alias, found := aliases[name]; found {
 		return alias
 	}

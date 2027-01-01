@@ -27,7 +27,7 @@ when LIVEPATCH {
 
 	// Rebuilds and applies a patch. Blocking!
 	patch :: proc(build_script: string) -> Error {
-		if job.thread != nil {
+		if patch_job.thread != nil {
 			return Patch_In_Progress{}
 		}
 		arena: virtual.Arena
@@ -36,64 +36,64 @@ when LIVEPATCH {
 		}
 		defer virtual.arena_destroy(&arena)
 		context.temp_allocator = virtual.arena_allocator(&arena)
-		pending := prepare(build_script) or_return
-		return apply(pending)
+		pending := prepare_patch(build_script) or_return
+		return apply_patch(pending)
 	}
 
 	// Builds a patch on a worker thread
 	patch_start :: proc(build_script: string) -> Error {
-		if job.thread != nil {
+		if patch_job.thread != nil {
 			return Patch_In_Progress{}
 		}
-		if virtual.arena_init_growing(&job.arena) != nil {
+		if virtual.arena_init_growing(&patch_job.arena) != nil {
 			return Build_Failed{kind = .Out_Of_Memory}
 		}
-		job.script = strings.clone(build_script, virtual.arena_allocator(&job.arena))
-		job.done = false
-		job.thread = thread.create_and_start(worker)
+		patch_job.script = strings.clone(build_script, virtual.arena_allocator(&patch_job.arena))
+		patch_job.done = false
+		patch_job.thread = thread.create_and_start(patch_worker)
 		return nil
 	}
 
 	patch_poll :: proc() -> (finished: bool, err: Error) {
-		if job.thread == nil || !sync.atomic_load_explicit(&job.done, .Acquire) {
+		if patch_job.thread == nil || !sync.atomic_load_explicit(&patch_job.done, .Acquire) {
 			return
 		}
-		thread.destroy(job.thread) // the worker has returned, so this does not wait
-		job.thread = nil
-		defer virtual.arena_destroy(&job.arena)
-		if job.err != nil {
-			return true, job.err
+		thread.destroy(patch_job.thread) // the worker has returned, so this does not wait
+		patch_job.thread = nil
+		defer virtual.arena_destroy(&patch_job.arena)
+		if patch_job.err != nil {
+			return true, patch_job.err
 		}
-		context.temp_allocator = virtual.arena_allocator(&job.arena)
-		return true, apply(job.pending)
+		context.temp_allocator = virtual.arena_allocator(&patch_job.arena)
+		return true, apply_patch(patch_job.pending)
 	}
 
-	job: struct {
+	patch_job: struct {
 		thread:  ^thread.Thread,
 		arena:   virtual.Arena, // the worker's temp allocations, kept until the apply
 		script:  string,
-		pending: Pending,
+		pending: Pending_Patch,
 		err:     Error,
 		done:    bool, // pending and err are complete
 	}
 
-	worker :: proc() {
-		context.temp_allocator = virtual.arena_allocator(&job.arena)
-		job.pending, job.err = prepare(job.script)
-		sync.atomic_store_explicit(&job.done, true, .Release)
+	patch_worker :: proc() {
+		context.temp_allocator = virtual.arena_allocator(&patch_job.arena)
+		patch_job.pending, patch_job.err = prepare_patch(patch_job.script)
+		sync.atomic_store_explicit(&patch_job.done, true, .Release)
 	}
 
-	Pending :: struct {
-		objects: []Loaded_Object,
-		merged:  Merged,
-		module:  Patch_Module,
-		changed: []Type_Change,
+	Pending_Patch :: struct {
+		objects:       []Loaded_Object,
+		merged:        Merged_Symbols,
+		module:        Patch_Module,
+		changed_types: []Type_Change,
 		build_time, bind_time, link_time, diff_time: time.Duration,
 	}
 
-	prepare :: proc(build_script: string) -> (pending: Pending, err: Error) {
+	prepare_patch :: proc(build_script: string) -> (pending: Pending_Patch, err: Error) {
 		context.allocator = runtime.heap_allocator()
-		init() or_return
+		ensure_initialized() or_return
 
 		output_dir := build_output_dir() or_return
 
@@ -104,7 +104,7 @@ when LIVEPATCH {
 
 		phase_start = time.tick_now()
 		read_ok: bool
-		pending.objects, read_ok = read_all(output_dir)
+		pending.objects, read_ok = read_objects(output_dir)
 		if !read_ok || len(pending.objects) == 0 {
 			return pending, No_Objects_Mapped{}
 		}
@@ -114,10 +114,10 @@ when LIVEPATCH {
 		}
 
 		pending.merged = merge_symbols(pending.objects)
-		if pending.merged.no_slot {
+		if pending.merged.slot_alloc_failed {
 			return pending, Load_Failed{kind = .No_Stub_Memory, os_error = last_alloc_error()}
 		}
-		if grew := pending.merged.grew; grew.name != "" {
+		if grew := pending.merged.grown_global; grew.name != "" {
 			return pending, Global_Grew{error_text(grew.name), grew.old_size, grew.new_size}
 		}
 		resolve_externals(pending.objects, &pending.merged) or_return
@@ -145,12 +145,12 @@ when LIVEPATCH {
 
 		find_bodies(pending.merged.redirects[:], pending.module) or_return
 		find_bodies(pending.merged.slot_targets[:], pending.module) or_return
-		pending.merged.type_table_new = rawptr(pending.module["runtime::type_table"] or_else 0)
+		pending.merged.new_type_table = rawptr(pending.module["runtime::type_table"] or_else 0)
 
 		// Before commit swaps runtime.type_table
 		phase_start = time.tick_now()
-		if pending.merged.type_table_new != nil {
-			pending.changed = diff_types(runtime.type_table, (^[]^runtime.Type_Info)(pending.merged.type_table_new)^)
+		if pending.merged.new_type_table != nil {
+			pending.changed_types = diff_types(runtime.type_table, (^[]^runtime.Type_Info)(pending.merged.new_type_table)^)
 		}
 		pending.diff_time = time.tick_since(phase_start)
 		return pending, nil
@@ -166,17 +166,17 @@ when LIVEPATCH {
 		return nil
 	}
 
-	apply :: proc(pending: Pending) -> Error {
+	apply_patch :: proc(pending: Pending_Patch) -> Error {
 		context.allocator = runtime.heap_allocator()
 		phase_start := time.tick_now()
-		if !commit(pending.merged, find_hooks_in_exe(HOOK_PRE_SECTION), find_hooks_in_exe(HOOK_POST_SECTION), pending.changed) {
-			return Commit_Failed{os_error = code_error}
+		if !commit_patch(pending.merged, find_hooks_in_exe(HOOK_PRE_SECTION), find_hooks_in_exe(HOOK_POST_SECTION), pending.changed_types) {
+			return Commit_Failed{os_error = code_write_error}
 		}
 		commit_time := time.tick_since(phase_start)
 
 		for name, size in pending.merged.new_globals {
 			if address, found := pending.module[name]; found {
-				global_register(data_key(pending.merged.keys, name), rawptr(address), size)
+				register_added_global(stable_key(pending.merged.static_keys, name), rawptr(address), size)
 			}
 		}
 
@@ -189,29 +189,29 @@ when LIVEPATCH {
 	init_error:  Error
 
 	// Makes the exe code and the type_table header writable
-	init :: proc() -> Error {
+	ensure_initialized :: proc() -> Error {
 		if !initialized {
 			initialized = true
-			init_error = init_once()
+			init_error = initialize()
 		}
 		return init_error
 	}
 
-	init_once :: proc() -> Error {
+	initialize :: proc() -> Error {
 		exe_path, path_err := os.get_executable_path(context.temp_allocator)
 		if path_err != nil {
 			return No_Map{}
 		}
 		exe_file, _ = os.read_entire_file_from_path(exe_path, context.allocator)
 		load_exe_symbols(exe_path)
-		if len(exe_map) == 0 {
+		if len(exe_addresses) == 0 {
 			return No_Map{}
 		}
-		mirror_init()
+		reserve_mirror()
 		return make_exe_writable()
 	}
 
-	report_timings :: proc(pending: Pending, commit_time: time.Duration) {
+	report_timings :: proc(pending: Pending_Patch, commit_time: time.Duration) {
 		when LIVEPATCH_TIMINGS {
 			ms :: proc(duration: time.Duration) -> f64 {
 				return time.duration_milliseconds(duration)
@@ -226,7 +226,7 @@ when LIVEPATCH {
 				len(pending.objects), len(pending.merged.redirects), len(pending.merged.slot_targets),
 				ms(pending.build_time), ms(pending.bind_time), ms(pending.link_time), ms(pending.diff_time), ms(commit_time),
 			)
-			if unpaused := unpaused_threads(); unpaused > 0 {
+			if unpaused := unpaused_thread_count(); unpaused > 0 {
 				fmt.eprintf("[livepatch]   %d thread(s) kept running: they block LIVEPATCH_SIGNAL\n", unpaused)
 			}
 		}

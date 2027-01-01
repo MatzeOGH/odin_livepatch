@@ -9,10 +9,10 @@ find_hooks_in_exe :: proc(section: string) -> []Patch_Hook {
 	return nil
 }
 
-fire_hooks :: proc(hooks: []Patch_Hook, changed: []Type_Change) {
+fire_hooks :: proc(hooks: []Patch_Hook, changed_types: []Type_Change) {
 	for hook in hooks {
 		if hook != nil {
-			hook(changed)
+			hook(changed_types)
 		}
 	}
 }

@@ -54,8 +54,8 @@ when LIVEPATCH {
 	}
 
 	watch_add_tree :: proc(watcher: ^Watcher, dir: string) -> linux.Errno {
-		cdir := strings.clone_to_cstring(dir, context.temp_allocator)
-		wd, err := linux.inotify_add_watch(watcher.platform.fd, cdir, WATCH_MASK)
+		c_dir := strings.clone_to_cstring(dir, context.temp_allocator)
+		wd, err := linux.inotify_add_watch(watcher.platform.fd, c_dir, WATCH_MASK)
 		if err != .NONE {
 			return err
 		}
@@ -101,7 +101,7 @@ when LIVEPATCH {
 						_ = watch_add_tree(watcher, path)
 					}
 				}
-			case watch_change_affects_sources(name, watcher.extensions):
+			case is_source_file(name, watcher.extensions):
 				affects = true
 			}
 		}

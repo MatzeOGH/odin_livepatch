@@ -18,12 +18,12 @@ when LIVEPATCH {
 	}
 
 	watch_platform_start :: proc(watcher: ^Watcher, root: string) -> Watch_Error {
-		wroot := win.utf8_to_utf16(root, context.temp_allocator)
-		if wroot == nil {
+		wide_root := win.utf8_to_utf16(root, context.temp_allocator)
+		if wide_root == nil {
 			return Watch_Start_Failed{kind = .Out_Of_Memory}
 		}
 		directory := win.CreateFileW(
-			cstring16(raw_data(wroot)),
+			cstring16(raw_data(wide_root)),
 			win.FILE_LIST_DIRECTORY,
 			win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
 			nil,
@@ -117,7 +117,7 @@ when LIVEPATCH {
 
 			name16 := ([^]u16)(raw_data(info.FileName[:]))[:name_bytes / size_of(u16)]
 			name := win.utf16_to_utf8(name16, context.temp_allocator) or_else ""
-			if watch_change_affects_sources(name, extensions) {
+			if is_source_file(name, extensions) {
 				return true
 			}
 

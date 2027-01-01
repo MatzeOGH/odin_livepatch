@@ -226,12 +226,12 @@ elf_symbol_section_index :: proc "contextless" (view: Elf_View, symbol: Elf64_Sy
 }
 
 Elf_Symbols :: struct {
-	symbols: map[string]uintptr, // stable key (data_key) -> live address
+	symbols: map[string]uintptr, // stable_key -> live address
 	starts:  [dynamic]uintptr,   // live address of every symbol
-	tls:     map[string]uintptr, // stable key (data_key) -> offset in the TLS block, for STT_TLS
+	tls:     map[string]uintptr, // stable_key -> offset in the TLS block, for STT_TLS
 }
 
-// With `stable_keys`, statics are indexed by data_key, for lookups from a later build; without,
+// With `stable_keys`, statics are indexed by stable_key, for lookups from a later build; without,
 // by their full link name, for lookups from the same build.
 read_elf_symbols :: proc(view: Elf_View, bias: uintptr, stable_keys := true, allocator := context.allocator) -> (out: Elf_Symbols) {
 	out.symbols = make(map[string]uintptr, allocator)
@@ -244,7 +244,7 @@ read_elf_symbols :: proc(view: Elf_View, bias: uintptr, stable_keys := true, all
 		for symbol in view.symbols {
 			append(&names, elf_symbol_name(view, symbol))
 		}
-		keys = static_keys_make(names[:])
+		keys = make_static_keys(names[:])
 	}
 
 	ambiguous := make(map[string]bool, context.temp_allocator)
@@ -261,14 +261,14 @@ read_elf_symbols :: proc(view: Elf_View, bias: uintptr, stable_keys := true, all
 		if name == "" {
 			continue
 		}
-		key := data_key(keys, name)
+		key := stable_key(keys, name)
 		if symbol_type == STT_TLS {
-			index_add(&out.tls, &ambiguous, key, uintptr(symbol.value), allocator)
+			add_unambiguous_symbol(&out.tls, &ambiguous, key, uintptr(symbol.value), allocator)
 			continue
 		}
 		live_address := bias + uintptr(symbol.value)
 		append(&out.starts, live_address)
-		index_add(&out.symbols, &ambiguous, key, live_address, allocator)
+		add_unambiguous_symbol(&out.symbols, &ambiguous, key, live_address, allocator)
 	}
 	return
 }

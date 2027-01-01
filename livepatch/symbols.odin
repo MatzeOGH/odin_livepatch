@@ -5,10 +5,10 @@ import "base:runtime"
 import "core:strings"
 
 // The exe's symbols, filled by load_exe_symbols of the platform.
-exe_map:    map[string]uintptr // stable key (data_key)
-exe_starts: []uintptr          // sorted live address of every exe symbol
-exe_file:   []byte             // the exe file on disk
-variable_sizes: map[uintptr]int
+exe_addresses:     map[string]uintptr // stable_key
+exe_symbol_starts: []uintptr          // sorted live address of every exe symbol
+exe_file:          []byte             // the exe file on disk
+variable_sizes:    map[uintptr]int
 
 Exe_Section :: struct {
 	name:        string,
@@ -68,11 +68,11 @@ exe_file_byte :: proc(address: uintptr) -> (file_byte: u8, ok: bool) {
 }
 
 exe_symbol_address :: proc(name: string, keys: Static_Keys = nil) -> (address: rawptr, ok: bool) {
-	live, found := exe_map[data_key(keys, name)]
+	live, found := exe_addresses[stable_key(keys, name)]
 	return rawptr(live), found
 }
 
-index_add :: proc(index: ^map[string]uintptr, ambiguous: ^map[string]bool, key: string, address: uintptr, allocator: runtime.Allocator) {
+add_unambiguous_symbol :: proc(index: ^map[string]uintptr, ambiguous: ^map[string]bool, key: string, address: uintptr, allocator: runtime.Allocator) {
 	if key in ambiguous {
 		return
 	}

@@ -7,7 +7,7 @@ import "core:testing"
 
 @(test)
 test_macho_object :: proc(t: ^testing.T) {
-	merged: lp.Merged
+	merged: lp.Merged_Symbols
 	merged.externals = make(map[string]rawptr, context.temp_allocator)
 	merged.externals["test_external"] = rawptr(uintptr(0x1234_5678))
 	merged.externals["test_other"] = rawptr(uintptr(0x9_8765_4320))
@@ -26,12 +26,12 @@ test_macho_object :: proc(t: ^testing.T) {
 	found := make(map[string]bool, context.temp_allocator)
 	cursor := 0
 	for symbol in lp.next_object_symbol(object, &cursor) {
-		log.infof("  next_object_symbol: %-20s kind=%v local=%v provides=%v size=%d", symbol.name, symbol.kind, symbol.local, symbol.provides, symbol.size)
+		log.infof("  next_object_symbol: %-20s kind=%v local=%v exported=%v size=%d", symbol.name, symbol.kind, symbol.local, symbol.exported, symbol.size)
 		found[symbol.name] = true
 		switch symbol.name {
 		case lp.ENTRY_SYMBOL:
 			testing.expect_value(t, symbol.kind, lp.Symbol_Kind.Code)
-			testing.expect(t, symbol.provides, "the entry symbol is a definition")
+			testing.expect(t, symbol.exported, "the entry symbol is a definition")
 			testing.expect(t, !symbol.local, "the entry symbol is external")
 		case "test_external", "test_other":
 			testing.expect_value(t, symbol.kind, lp.Symbol_Kind.Skipped) // absolute
@@ -52,7 +52,7 @@ test_macho_object :: proc(t: ^testing.T) {
 
 // A __DATA,__data section at address 0x100 with the given symbols, and a live address for `kept` names
 @(private = "file")
-test_rewrite :: proc(symbols: []lp.Nlist_64, names: string, merged: ^lp.Merged, object: ^lp.Loaded_Object, section: ^lp.Section_64) -> lp.Macho_Rewrite {
+test_rewrite :: proc(symbols: []lp.Nlist_64, names: string, merged: ^lp.Merged_Symbols, object: ^lp.Loaded_Object, section: ^lp.Section_64) -> lp.Macho_Rewrite {
 	copy(section.sectname[:], "__data")
 	copy(section.segname[:], "__DATA")
 	section.addr, section.size = 0x100, 0x100
@@ -61,7 +61,7 @@ test_rewrite :: proc(symbols: []lp.Nlist_64, names: string, merged: ^lp.Merged, 
 	object.view.symbols = symbols
 	object.view.string_table = transmute([]u8)names
 	object.fixups = make([dynamic]lp.Fixup, context.temp_allocator)
-	merged.defs = make(map[string]rawptr, context.temp_allocator)
+	merged.bound_addresses = make(map[string]rawptr, context.temp_allocator)
 	return lp.make_macho_rewrite(object, merged)
 }
 
@@ -76,11 +76,11 @@ test_macho_outside_address :: proc(t: ^testing.T) {
 		{n_strx = 14, n_type = lp.N_SECT, n_sect = 1, n_value = 0x140},
 	}
 	object: lp.Loaded_Object
-	merged: lp.Merged
+	merged: lp.Merged_Symbols
 	section: lp.Section_64
 	rewrite := test_rewrite(symbols, names, &merged, &object, &section)
-	merged.defs["a"] = rawptr(uintptr(0x5000))
-	merged.defs["b"] = rawptr(uintptr(0x9000))
+	merged.bound_addresses["a"] = rawptr(uintptr(0x5000))
+	merged.bound_addresses["b"] = rawptr(uintptr(0x9000))
 
 	Case :: struct {symbol: u32, addend: i64, want: uintptr, found: bool}
 	cases := []Case{
@@ -96,7 +96,7 @@ test_macho_outside_address :: proc(t: ^testing.T) {
 	}
 	for c in cases {
 		relocation := lp.Relocation_Info{symbolnum = c.symbol, is_extern = true, type = .ARM64_RELOC_PAGE21}
-		address, _, found := lp.outside_address(rewrite, relocation, c.addend)
+		address, _, found := lp.address_outside_module(rewrite, relocation, c.addend)
 		testing.expectf(t, found == c.found && address == c.want, "symbol %d + %d: got %x %v, want %x %v", c.symbol, c.addend, address, found, c.want, c.found)
 	}
 }
@@ -110,7 +110,7 @@ test_macho_marker_at_atom_start :: proc(t: ^testing.T) {
 		{n_strx = 4, n_type = lp.N_SECT, n_sect = 1, n_value = 0x120, n_desc = lp.N_ALT_ENTRY},
 	}
 	object: lp.Loaded_Object
-	merged: lp.Merged
+	merged: lp.Merged_Symbols
 	section: lp.Section_64
 	rewrite := test_rewrite(symbols, names, &merged, &object, &section)
 	lp.add_fixup(&rewrite, 0, 0x28, {}) // in _c

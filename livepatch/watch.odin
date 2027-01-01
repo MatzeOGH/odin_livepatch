@@ -89,7 +89,7 @@ when LIVEPATCH {
 		delete(extensions, allocator)
 	}
 
-	watch_change_affects_sources :: proc(name: string, extensions: []string) -> bool {
+	is_source_file :: proc(name: string, extensions: []string) -> bool {
 		ext := strings.trim_prefix(filepath.ext(name), ".")
 		if ext == "" {
 			return false
