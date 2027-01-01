@@ -145,12 +145,11 @@ absolute_symbols_object :: proc(merged: Merged_Symbols) -> []byte {
 	return out
 }
 
-startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symbols) -> string {
-	if len(merged.new_globals) == 0 {
-		return ""
-	}
+startup_references :: proc(objects: []Loaded_Object) -> []Startup_Reference {
+	references := make([dynamic]Startup_Reference, context.temp_allocator)
 	Range :: struct {
 		section, start, end: int,
+		kind:                Startup_Proc_Kind,
 	}
 	ranges := make([dynamic]Range, context.temp_allocator)
 	for &object in objects {
@@ -159,9 +158,12 @@ startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symb
 		cursor := 0
 		for symbol in next_coff_symbol(data, view.symbol_table_offset, view.symbol_count, &cursor) {
 			section := coff_symbol_section(symbol)
-			if section > 0 && section <= view.section_count && is_global_init_proc(coff_symbol_name(symbol, data, view.string_table_offset)) {
+			if section <= 0 || section > view.section_count {
+				continue
+			}
+			if kind := startup_proc_kind(coff_symbol_name(symbol, data, view.string_table_offset)); kind != .None {
 				size := coff_section_header(data, view.section_headers_offset, section - 1).size_of_raw_data
-				append(&ranges, Range{section, int(symbol.value), int(size)})
+				append(&ranges, Range{section, int(symbol.value), int(size), kind})
 			}
 		}
 		if len(ranges) == 0 {
@@ -169,23 +171,21 @@ startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symb
 		}
 		cursor = 0
 		for symbol in next_coff_symbol(data, view.symbol_table_offset, view.symbol_count, &cursor) {
-			for &r in ranges {
-				if coff_symbol_section(symbol) == r.section && int(symbol.value) > r.start {
-					r.end = min(r.end, int(symbol.value))
+			for &init_range in ranges {
+				if coff_symbol_section(symbol) == init_range.section && int(symbol.value) > init_range.start {
+					init_range.end = min(init_range.end, int(symbol.value))
 				}
 			}
 		}
-		for r in ranges {
-			for relocation in coff_section_relocations(data, view.section_headers_offset, r.section - 1) {
-				if site := int(relocation.virtual_address); site < r.start || site >= r.end || int(relocation.symbol_table_index) >= view.symbol_count {
+		for init_range in ranges {
+			for relocation in coff_section_relocations(data, view.section_headers_offset, init_range.section - 1) {
+				if site := int(relocation.virtual_address); site < init_range.start || site >= init_range.end || int(relocation.symbol_table_index) >= view.symbol_count {
 					continue
 				}
 				name := coff_symbol_name(coff_symbol_at(data, view.symbol_table_offset, int(relocation.symbol_table_index)), data, view.string_table_offset)
-				if name in merged.new_globals {
-					return name
-				}
+				append(&references, Startup_Reference{name, init_range.kind})
 			}
 		}
 	}
-	return ""
+	return references[:]
 }

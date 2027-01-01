@@ -94,15 +94,17 @@ keeps_relocations :: proc(section: ^Section_64) -> bool {
 	       fixed_name(&section.sectname) == "__eh_frame" || macho_is_thread_local(section)
 }
 
-startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symbols) -> string {
-	if len(merged.new_globals) == 0 {
-		return ""
-	}
+startup_references :: proc(objects: []Loaded_Object) -> []Startup_Reference {
+	references := make([dynamic]Startup_Reference, context.temp_allocator)
 	for object in objects {
 		view := object.view
 		for init_symbol in view.symbols {
 			section := macho_symbol_section(view, init_symbol)
-			if section == nil || !is_global_init_proc(macho_symbol_name(view, init_symbol)) {
+			if section == nil {
+				continue
+			}
+			kind := startup_proc_kind(macho_symbol_name(view, init_symbol))
+			if kind == .None {
 				continue
 			}
 			// Mach-O symbols have no size: the procedure ends at the next symbol of its section
@@ -118,13 +120,11 @@ startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symb
 				if !relocation.is_extern || site < start || site >= end || int(relocation.symbolnum) >= len(view.symbols) {
 					continue
 				}
-				if name := macho_symbol_name(view, view.symbols[relocation.symbolnum]); name in merged.new_globals {
-					return name
-				}
+				append(&references, Startup_Reference{macho_symbol_name(view, view.symbols[relocation.symbolnum]), kind})
 			}
 		}
 	}
-	return ""
+	return references[:]
 }
 
 // Not relevant for macOS: a branch of a module that does not reach its target goes through a veneer

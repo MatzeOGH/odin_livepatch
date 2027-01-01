@@ -96,15 +96,14 @@ section_holds_variables :: proc(view: Elf_View, section: Elf64_Shdr) -> bool {
 	return !strings.has_prefix(name, ".data.rel.ro") && name != ".odinti"
 }
 
-// The first global that the patch adds and that a startup procedure sets, or ""
-startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symbols) -> string {
-	if len(merged.new_globals) == 0 {
-		return ""
-	}
+// The symbols that the startup procedures use
+startup_references :: proc(objects: []Loaded_Object) -> []Startup_Reference {
+	references := make([dynamic]Startup_Reference, context.temp_allocator)
 	for &object in objects {
 		view := object.view
 		for symbol in view.symbols {
-			if !is_global_init_proc(elf_symbol_name(view, symbol)) {
+			kind := startup_proc_kind(elf_symbol_name(view, symbol))
+			if kind == .None {
 				continue
 			}
 			section_index := elf_symbol_section_index(view, symbol) or_continue
@@ -118,14 +117,12 @@ startup_initialized_global :: proc(objects: []Loaded_Object, merged: Merged_Symb
 					if relocation.offset < symbol.value || relocation.offset >= symbol.value + symbol.size || symbol_index >= len(view.symbols) {
 						continue
 					}
-					if name := elf_symbol_name(view, view.symbols[symbol_index]); name in merged.new_globals {
-						return name
-					}
+					append(&references, Startup_Reference{elf_symbol_name(view, view.symbols[symbol_index]), kind})
 				}
 			}
 		}
 	}
-	return ""
+	return references[:]
 }
 
 Near_References :: struct {

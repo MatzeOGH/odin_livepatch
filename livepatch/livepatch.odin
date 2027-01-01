@@ -121,10 +121,7 @@ when LIVEPATCH {
 			return pending, Global_Grew{error_text(grew.name), grew.old_size, grew.new_size}
 		}
 		resolve_externals(pending.objects, &pending.merged) or_return
-		// The patch does not run the startup code, so such a global would stay zero
-		if name := startup_initialized_global(pending.objects, pending.merged); name != "" {
-			return pending, Global_Needs_Init{error_text(name)}
-		}
+		check_startup_code(pending.objects, pending.merged) or_return
 		for &object in pending.objects {
 			failed: string
 			object.out, failed = retarget_object_references(&object, &pending.merged)

@@ -125,6 +125,9 @@ livepatch matches the code and data of a patch to the exe by their link names.
   After this patch, `on_open` and `on_save` keep their old bodies until `register` runs again.
 - A patch cannot add a `@thread_local` variable.
 - A patch cannot add a global whose initial value the startup code computes (`Global_Needs_Init`).
+- A patch cannot add an `@(init)` procedure (`Init_Proc_Added`). An import of a package that has one
+  also adds it, for example `core:image/png`. Restart the program after such a change. If a procedure
+  that the exe already has gets `@(init)`, there is no error, and the procedure does not run.
 - On macOS, a patch cannot use an Objective-C selector or class that the exe does not use
   (`Global_Needs_Init`). The startup code registers them.
 - On macOS, the exe can have up to 122 MB of code. Large globals and `#load` data do not count.
@@ -147,6 +150,7 @@ When `patch()` returns an error, the running program does not change.
 | `Unresolved_Symbol` | The new code uses a symbol that `patch()` cannot bind, such as a new `@thread_local`. |
 | `Global_Grew` | Linux: a global stored by value (or a `@static` local) is larger in the patch than its storage in the exe or in an earlier patch. New code would write past its end. `name`, `old_size` and `new_size` tell which. |
 | `Global_Needs_Init` | The patch adds a global whose initial value the startup code computes, such as `n := count()` or a `map` literal. A patch does not run the startup code, so the global would stay zero. `name` is the global. |
+| `Init_Proc_Added` | The patch adds an `@(init)` procedure, often through a new import. A patch does not run the startup code, so the procedure would not run. `name` is the procedure. |
 | `Load_Failed` | The patch module could not be linked or loaded. `output` has the linker output. macOS: also when `ld64.lld` is not installed. See [Linkers](#linkers). |
 | `Breakpoint_In_Redirect` | Debugger breakpoints at the start of a procedure block the redirect. See [Debugging](#debugging). |
 | `Commit_Failed` | The exe code could not be made writable. Linux: a hardened kernel or SELinux refuses `mprotect`. |
