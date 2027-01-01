@@ -9,8 +9,8 @@ package livepatch_demo
 // The balls keep their positions and velocities, because that state lives in a package
 // global that livepatch preserves across a patch.
 //
-// Each DEMO_n constant below turns on one livepatch feature. To enable a feature while the
-// demo runs, set its constant to true and save. See README.md for what each one shows.
+// Each constant from TRAILS to BUILD_ERROR turns on one livepatch feature. To turn on a feature
+// while the demo runs, set its constant to true and save. See README.md for what each one shows.
 //
 // Build the host with build_livepatch.bat (Windows) or build_livepatch.sh (Linux), then run
 // demo.exe or ./demo.
@@ -24,31 +24,37 @@ import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 import mu "vendor:microui"
 import rl "vendor:raylib"
 
-// Set one to true and save to enable that demo. Set it back to false to disable it.
-DEMO_1 :: false // a layout change: Ball gets a trail, and after_patch migrates the balls
-DEMO_2 :: false // a change through a stored proc pointer: the balls get an outline
-DEMO_3 :: false // a @static local: a frame counter that does not reset on a patch
-DEMO_4 :: false // a global that a patch adds: a wind slider
-DEMO_5 :: false // a procedure that a patch adds: a background grid
-DEMO_6 :: false // a build error: the error shows on screen, and the old code keeps running
+// Set one to true and save to turn on that feature. Set it to false and save to go back.
+TRAILS        :: false // a layout change: Ball gets a trail, and after_patch migrates the balls
+OUTLINES      :: false // a change through a stored procedure pointer
+FRAME_COUNTER :: false // a @static local that does not reset on a patch
+WIND          :: false // a global that a patch adds, with a slider
+GRID          :: false // a procedure that a patch adds
+BUILD_ERROR   :: false // the error shows in the window, and the old code keeps running
 
 // The script that builds this demo, and that patch_start runs to rebuild it
 BUILD_SCRIPT :: "build_livepatch.bat" when ODIN_OS == .Windows else "build_livepatch.sh"
 
-WIDTH   :: 900
-HEIGHT  :: 600
-N_BALLS :: 24
+// The size of the scene. The window scales it.
+WIDTH   :: 720
+HEIGHT  :: 720
+FLOOR   :: HEIGHT - 50 // the status bar is below it
+N_BALLS :: 8
+
+// The part of the speed that a ball keeps when it hits the floor.
+BOUNCE :: 0.995
 
 Ball :: struct {
 	pos, vel: rl.Vector2,
 	radius:   f32,
 	color:    rl.Color,
-	// A struct cannot contain `when`. When DEMO_1 is false, the array has no elements, so
-	// a change of DEMO_1 changes the layout.
-	trail:    [8 when DEMO_1 else 0]rl.Vector2,
+	// A struct cannot contain `when`. When TRAILS is false, the array has no elements, so
+	// a change of TRAILS changes the layout.
+	trail:    [24 when TRAILS else 0]rl.Vector2,
 }
 
 // The whole app state. It is on the heap behind the `state` pointer, so its layout can
@@ -79,16 +85,21 @@ state_old, state_new: ^runtime.Type_Info
 // The first line of the last patch error, drawn on screen.
 last_error: cstring
 
+building:      bool
+build_start:   time.Tick
+build_seconds: f64 // of the last patch
+
 // A proc pointer, stored once in the base build. A patch redirects draw_ball, so this
 // pointer calls the newest body of draw_ball.
 ball_draw: proc(b: Ball) = draw_ball
 
 // It gets 40 on the patch that adds it, and it keeps its value after that.
-when DEMO_4 {
+when WIND {
 	wind: f32 = 40
 }
 
 main :: proc() {
+	rl.SetConfigFlags({.MSAA_4X_HINT})
 	rl.InitWindow(WIDTH, HEIGHT, "Odin livepatch demo: edit frame(), press F5 or save")
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
@@ -132,15 +143,17 @@ main :: proc() {
 		// keeps running. (lp.patch() does the same in one call, but the window freezes
 		// for the whole build.)
 		if do_patch {
-			if _, busy := lp.patch_start(BUILD_SCRIPT).(lp.Patch_In_Progress); busy {
+			if building {
 				patch_again = true
+			} else {
+				start_patch()
 			}
 		}
 		if finished, err := lp.patch_poll(); finished {
 			after_patch(err)
 			if patch_again {
 				patch_again = false
-				lp.patch_start(BUILD_SCRIPT)
+				start_patch()
 			}
 		}
 
@@ -150,10 +163,26 @@ main :: proc() {
 		// main keeps its old code, so it must not read fields of State. After a layout
 		// change, a field can be at a different offset. frame and draw_scene get new code.
 		rl.BeginDrawing()
+		rl.BeginMode2D({zoom = window_zoom()})
 		draw_scene(state)
 		mu_render(&ctx, atlas)
+		rl.EndMode2D()
 		rl.EndDrawing()
+		free_all(context.temp_allocator)
 	}
+}
+
+window_zoom :: proc() -> f32 {
+	return f32(rl.GetScreenWidth()) / WIDTH
+}
+
+start_patch :: proc() {
+	build_start = time.tick_now()
+	if err := lp.patch_start(BUILD_SCRIPT); err != nil {
+		after_patch(err)
+		return
+	}
+	building = true
 }
 
 // Runs in the main loop after each patch. The other threads run again, so it can allocate
@@ -161,6 +190,7 @@ main :: proc() {
 // redirects this proc, so its newest body runs.
 after_patch :: proc(err: lp.Error) {
 	defer lp.error_delete(err)
+	building = false
 	delete(last_error)
 	last_error = nil
 	if err != nil {
@@ -170,6 +200,10 @@ after_patch :: proc(err: lp.Error) {
 			msg = b.output
 		}
 		first, _, _ := strings.partition(strings.trim_space(msg), "\n")
+		// Without the directory, the line fits in the window
+		if file_end := strings.index(first, ".odin("); file_end >= 0 {
+			first = first[strings.last_index_any(first[:file_end], "/\\") + 1:]
+		}
 		last_error = strings.clone_to_cstring(first)
 		return
 	}
@@ -183,6 +217,7 @@ after_patch :: proc(err: lp.Error) {
 		state_old, state_new = nil, nil
 	}
 	state.reloads += 1
+	build_seconds = time.duration_seconds(time.tick_since(build_start))
 
 	if img_pending != nil {
 		rl.UnloadTexture(img_tex)
@@ -231,36 +266,36 @@ seed_state :: proc(s: ^State) {
 	}
 	for &b, i in s.balls {
 		b = {}
-		b.radius = 10 + f32((i * 7) % 22)
-		b.pos    = {f32(60 + (i * 53) % (WIDTH - 120)), f32(40 + (i * 31) % 200)}
+		b.radius = 26 + f32((i * 7) % 22)
+		b.pos    = {f32(60 + i * 85), f32(60 + (i * 97) % 300)}
 		b.vel    = {f32(80 + (i * 17) % 160) * (i & 1 == 0 ? 1 : -1), 0}
 		b.color  = palette[i % len(palette)]
 	}
 }
 
 // Edit this proc and press F5 (or just save). Try: change a slider range, add a widget,
-// change the bounce damping (* 0.86) or the wall logic, or edit the colors in seed_state.
+// change BOUNCE or the wall logic, or edit the colors in seed_state.
 frame :: proc(s: ^State, ctx: ^mu.Context) {
 	dt := rl.GetFrameTime()
 
-	when DEMO_6 {
-		s.gravity = "fast"
+	when BUILD_ERROR {
+		gravity = 500
 	}
 
 	if !s.paused {
 		for &b in s.balls {
 			b.vel.y += s.gravity * dt
-			when DEMO_4 {
+			when WIND {
 				b.vel.x += wind * dt
 			}
 			b.pos   += b.vel * dt * s.speed
 
 			if b.pos.x - b.radius < 0      { b.pos.x = b.radius;          b.vel.x = +abs(b.vel.x) }
 			if b.pos.x + b.radius > WIDTH  { b.pos.x = WIDTH - b.radius;  b.vel.x = -abs(b.vel.x) }
-			if b.pos.y + b.radius > HEIGHT { b.pos.y = HEIGHT - b.radius; b.vel.y = -abs(b.vel.y) * 0.86 }
+			if b.pos.y + b.radius > FLOOR  { b.pos.y = FLOOR - b.radius;  b.vel.y = -abs(b.vel.y) * BOUNCE }
 			if b.pos.y - b.radius < 0      { b.pos.y = b.radius;          b.vel.y = +abs(b.vel.y) }
 
-			when DEMO_1 {
+			when TRAILS {
 				copy(b.trail[1:], b.trail[:len(b.trail) - 1])
 				b.trail[0] = b.pos
 			}
@@ -268,16 +303,13 @@ frame :: proc(s: ^State, ctx: ^mu.Context) {
 	}
 
 	mu.begin(ctx)
-	if mu.window(ctx, "Controls", {20, 20, 250, 300}) {
-		mu.layout_row(ctx, {-1}, 0)
-		mu.label(ctx, "Edit frame(), press F5 or save")
-
+	if mu.window(ctx, "Controls", {20, 20, 250, 210}) {
 		mu.layout_row(ctx, {70, -1}, 0)
 		mu.label(ctx, "Gravity")
 		mu.slider(ctx, &s.gravity, 0, 1200)
 		mu.label(ctx, "Speed")
 		mu.slider(ctx, &s.speed, 0, 3)
-		when DEMO_4 {
+		when WIND {
 			mu.label(ctx, "Wind")
 			mu.slider(ctx, &wind, -400, 400)
 		}
@@ -289,7 +321,7 @@ frame :: proc(s: ^State, ctx: ^mu.Context) {
 		}
 
 		// It starts at 0 on the patch that adds it, then does not reset on later patches.
-		when DEMO_3 {
+		when FRAME_COUNTER {
 			@static frames: int
 			frames += 1
 			mu.label(ctx, fmt.tprintf("frames: %d", frames))
@@ -301,7 +333,7 @@ frame :: proc(s: ^State, ctx: ^mu.Context) {
 draw_scene :: proc(s: ^State) {
 	rl.ClearBackground(s.bg)
 
-	when DEMO_5 {
+	when GRID {
 		draw_grid()
 	}
 
@@ -311,39 +343,57 @@ draw_scene :: proc(s: ^State) {
 
 	if img_tex.id != 0 {
 		src := rl.Rectangle{0, 0, f32(img_tex.width), f32(img_tex.height)}
-		dst := rl.Rectangle{WIDTH - 180, 30, 150, 150}
+		dst := rl.Rectangle{WIDTH - 140, 20, 120, 120}
 		rl.DrawTexturePro(img_tex, src, dst, {0, 0}, 0, rl.WHITE)
 	}
 
-	if last_error != nil {
-		rl.DrawText(last_error, 20, HEIGHT - 60, 20, {239, 83, 80, 255})
+	draw_status(s)
+}
+
+draw_status :: proc(s: ^State) {
+	color := rl.Color{102, 187, 106, 255}
+	label := fmt.ctprintf("patch %d", s.reloads)
+	switch {
+	case building:
+		color, label = {255, 202, 40, 255}, "compiling..."
+	case last_error != nil:
+		color, label = {239, 83, 80, 255}, "build error"
+		rl.DrawRectangle(0, FLOOR - 40, WIDTH, 40, {60, 20, 24, 255})
+		rl.DrawText(last_error, 20, FLOOR - 30, 20, rl.WHITE)
+	case s.reloads > 0:
+		label = fmt.ctprintf("patch %d in %.1f s", s.reloads, build_seconds)
 	}
-	rl.DrawText("edit frame(), press F5 or save to livepatch", 20, HEIGHT - 30, 20, {180, 190, 210, 255})
-	rl.DrawText(rl.TextFormat("reloads: %d", i32(s.reloads)), WIDTH - 150, HEIGHT - 30, 20, {180, 190, 210, 255})
+	rl.DrawRectangle(0, FLOOR, WIDTH, HEIGHT - FLOOR, {14, 15, 20, 255})
+	rl.DrawCircle(28, FLOOR + 25, 8, color)
+	rl.DrawText(label, 48, FLOOR + 15, 20, color)
+
+	seconds := int(rl.GetTime())
+	uptime := fmt.ctprintf("running %02d:%02d", seconds / 60, seconds % 60)
+	rl.DrawText(uptime, WIDTH - 20 - rl.MeasureText(uptime, 20), FLOOR + 15, 20, {180, 190, 210, 255})
 }
 
 // draw_scene calls this through the ball_draw pointer.
 draw_ball :: proc(b: Ball) {
-	when DEMO_1 {
+	when TRAILS {
 		for p, i in b.trail {
 			if i > 0 && p != {} {
-				rl.DrawCircleV(p, b.radius * f32(len(b.trail) - i) / f32(len(b.trail)), rl.Fade(b.color, 0.15))
+				rl.DrawCircleV(p, b.radius * f32(len(b.trail) - i) / f32(len(b.trail)), rl.Fade(b.color, 0.2))
 			}
 		}
 	}
 	rl.DrawCircleV(b.pos, b.radius, b.color)
-	when DEMO_2 {
-		rl.DrawCircleLinesV(b.pos, b.radius + 3, rl.WHITE)
+	when OUTLINES {
+		rl.DrawRing(b.pos, b.radius + 3, b.radius + 8, 0, 360, 48, rl.WHITE)
 	}
 }
 
-when DEMO_5 {
+when GRID {
 	draw_grid :: proc() {
 		for x := i32(0); x < WIDTH; x += 50 {
-			rl.DrawLine(x, 0, x, HEIGHT, {255, 255, 255, 20})
+			rl.DrawLine(x, 0, x, HEIGHT, {255, 255, 255, 60})
 		}
 		for y := i32(0); y < HEIGHT; y += 50 {
-			rl.DrawLine(0, y, WIDTH, y, {255, 255, 255, 20})
+			rl.DrawLine(0, y, WIDTH, y, {255, 255, 255, 60})
 		}
 	}
 }

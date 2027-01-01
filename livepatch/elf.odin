@@ -1,6 +1,7 @@
 #+build linux amd64
 package livepatch
 
+import "core:slice"
 import "core:strings"
 
 Elf64_Ehdr :: struct #packed {
@@ -46,7 +47,7 @@ Elf64_Phdr :: struct #packed {
 
 Elf64_Sym :: struct #packed {
 	name:  u32,
-	info:  u8,
+	info:  Elf_Symbol_Info,
 	other: u8,
 	shndx: u16,
 	value: u64,
@@ -55,8 +56,18 @@ Elf64_Sym :: struct #packed {
 
 Elf64_Rela :: struct #packed {
 	offset: u64,
-	info:   u64,
+	info:   Elf_Rela_Info,
 	addend: i64,
+}
+
+Elf_Symbol_Info :: bit_field u8 {
+	type:    u8 | 4,
+	binding: u8 | 4,
+}
+
+Elf_Rela_Info :: bit_field u64 {
+	type:   Elf_Relocation_Type | 32,
+	symbol: u32                 | 32,
 }
 
 ET_REL  :: 1
@@ -100,42 +111,36 @@ PF_X :: 0x1
 PF_W :: 0x2
 PF_R :: 0x4
 
-R_X86_64_NONE          :: 0
-R_X86_64_64            :: 1
-R_X86_64_PC32          :: 2
-R_X86_64_GOT32         :: 3
-R_X86_64_PLT32         :: 4
-R_X86_64_GOTPCREL      :: 9
-R_X86_64_32            :: 10
-R_X86_64_32S           :: 11
-R_X86_64_DTPMOD64      :: 16
-R_X86_64_DTPOFF64      :: 17
-R_X86_64_TPOFF64       :: 18
-R_X86_64_TLSGD         :: 19
-R_X86_64_TLSLD         :: 20
-R_X86_64_DTPOFF32      :: 21
-R_X86_64_GOTTPOFF      :: 22
-R_X86_64_TPOFF32       :: 23
-R_X86_64_PC64          :: 24
-R_X86_64_GOTPCRELX     :: 41
-R_X86_64_REX_GOTPCRELX :: 42
-
-// ELF64_ST_BIND, ELF64_ST_TYPE, ELF64_ST_INFO, ELF64_R_SYM, ELF64_R_TYPE and ELF64_R_INFO of the spec
-elf_symbol_binding    :: #force_inline proc "contextless" (info: u8) -> u8 { return info >> 4 }
-elf_symbol_type       :: #force_inline proc "contextless" (info: u8) -> u8 { return info & 0xF }
-elf_symbol_info       :: #force_inline proc "contextless" (bind, type: u8) -> u8 { return bind << 4 | type & 0xF }
-elf_rela_symbol_index :: #force_inline proc "contextless" (info: u64) -> u32 { return u32(info >> 32) }
-elf_rela_type         :: #force_inline proc "contextless" (info: u64) -> u32 { return u32(info) }
-elf_rela_info         :: #force_inline proc "contextless" (sym, type: u32) -> u64 { return u64(sym) << 32 | u64(type) }
+Elf_Relocation_Type :: enum u32 {
+	R_X86_64_NONE          = 0,
+	R_X86_64_64            = 1,
+	R_X86_64_PC32          = 2,
+	R_X86_64_GOT32         = 3,
+	R_X86_64_PLT32         = 4,
+	R_X86_64_GOTPCREL      = 9,
+	R_X86_64_32            = 10,
+	R_X86_64_32S           = 11,
+	R_X86_64_DTPMOD64      = 16,
+	R_X86_64_DTPOFF64      = 17,
+	R_X86_64_TPOFF64       = 18,
+	R_X86_64_TLSGD         = 19,
+	R_X86_64_TLSLD         = 20,
+	R_X86_64_DTPOFF32      = 21,
+	R_X86_64_GOTTPOFF      = 22,
+	R_X86_64_TPOFF32       = 23,
+	R_X86_64_PC64          = 24,
+	R_X86_64_GOTPCRELX     = 41,
+	R_X86_64_REX_GOTPCRELX = 42,
+}
 
 Elf_View :: struct {
-	header:   ^Elf64_Ehdr,
-	sections: []Elf64_Shdr,
-	segments: []Elf64_Phdr,
-	shstrtab: []u8,
-	symtab:   int, // index of the .symtab section, 0 if none
-	syms:     []Elf64_Sym,
-	strtab:   []u8, // the names of syms
+	header:             ^Elf64_Ehdr,
+	sections:           []Elf64_Shdr,
+	segments:           []Elf64_Phdr,
+	section_name_table: []u8,
+	symbol_table:       int, // index of the .symtab section, 0 if none
+	symbols:            []Elf64_Sym,
+	string_table:       []u8, // the names of symbols
 }
 
 parse_elf :: proc(data: []byte) -> (view: Elf_View, ok: bool) {
@@ -154,31 +159,31 @@ parse_elf :: proc(data: []byte) -> (view: Elf_View, ok: bool) {
 	if section_headers_offset <= 0 || section_headers_offset + int(header.shnum) * size_of(Elf64_Shdr) > len(data) {
 		return
 	}
-	view.sections = ([^]Elf64_Shdr)(raw_data(data[section_headers_offset:]))[:header.shnum]
+	view.sections = slice.reinterpret([]Elf64_Shdr, data[section_headers_offset:][:int(header.shnum) * size_of(Elf64_Shdr)])
 	if header.phnum > 0 {
 		program_headers_offset := int(header.phoff)
 		if int(header.phentsize) != size_of(Elf64_Phdr) || program_headers_offset + int(header.phnum) * size_of(Elf64_Phdr) > len(data) {
 			return
 		}
-		view.segments = ([^]Elf64_Phdr)(raw_data(data[program_headers_offset:]))[:header.phnum]
+		view.segments = slice.reinterpret([]Elf64_Phdr, data[program_headers_offset:][:int(header.phnum) * size_of(Elf64_Phdr)])
 	}
-	view.shstrtab = elf_section_bytes(data, &view.sections[header.shstrndx]) or_return
+	view.section_name_table = elf_section_bytes(data, view.sections[header.shstrndx]) or_return
 	for &section, section_index in view.sections {
 		if section.type == SHT_SYMTAB {
 			if int(section.link) >= len(view.sections) || section.entsize != size_of(Elf64_Sym) {
 				return
 			}
-			symtab_bytes := elf_section_bytes(data, &section) or_return
-			view.symtab = section_index
-			view.syms = ([^]Elf64_Sym)(raw_data(symtab_bytes))[:len(symtab_bytes) / size_of(Elf64_Sym)]
-			view.strtab = elf_section_bytes(data, &view.sections[section.link]) or_return
+			symbol_table_bytes := elf_section_bytes(data, section) or_return
+			view.symbol_table = section_index
+			view.symbols = slice.reinterpret([]Elf64_Sym, symbol_table_bytes)
+			view.string_table = elf_section_bytes(data, view.sections[section.link]) or_return
 			break
 		}
 	}
 	return view, true
 }
 
-elf_section_bytes :: proc "contextless" (data: []byte, section: ^Elf64_Shdr) -> (bytes: []byte, ok: bool) {
+elf_section_bytes :: proc "contextless" (data: []byte, section: Elf64_Shdr) -> (bytes: []byte, ok: bool) {
 	if section.type == SHT_NOBITS {
 		return {}, true
 	}
@@ -189,13 +194,12 @@ elf_section_bytes :: proc "contextless" (data: []byte, section: ^Elf64_Shdr) -> 
 	return data[start:][:size], true
 }
 
-// The relocations of an SHT_RELA section
-elf_section_relas :: proc "contextless" (data: []byte, section: ^Elf64_Shdr) -> (relas: []Elf64_Rela, ok: bool) {
+elf_section_relocations :: proc "contextless" (data: []byte, section: Elf64_Shdr) -> (relocations: []Elf64_Rela, ok: bool) {
 	bytes := elf_section_bytes(data, section) or_return
 	if len(bytes) % size_of(Elf64_Rela) != 0 {
 		return
 	}
-	return ([^]Elf64_Rela)(raw_data(bytes))[:len(bytes) / size_of(Elf64_Rela)], true
+	return slice.reinterpret([]Elf64_Rela, bytes), true
 }
 
 elf_string_at :: proc "contextless" (table: []u8, offset: u32) -> string {
@@ -205,31 +209,31 @@ elf_string_at :: proc "contextless" (table: []u8, offset: u32) -> string {
 	return strings.truncate_to_byte(string(table[offset:]), 0)
 }
 
-elf_section_name :: proc "contextless" (view: ^Elf_View, section: ^Elf64_Shdr) -> string {
-	return elf_string_at(view.shstrtab, section.name)
+elf_section_name :: proc "contextless" (view: Elf_View, section: Elf64_Shdr) -> string {
+	return elf_string_at(view.section_name_table, section.name)
 }
 
-elf_symbol_name :: proc "contextless" (view: ^Elf_View, sym: ^Elf64_Sym) -> string {
-	return elf_string_at(view.strtab, sym.name)
+elf_symbol_name :: proc "contextless" (view: Elf_View, symbol: Elf64_Sym) -> string {
+	return elf_string_at(view.string_table, symbol.name)
 }
 
-// The index of the section that defines sym. Not ok for undefined, absolute and common symbols
-elf_symbol_section_index :: proc "contextless" (view: ^Elf_View, sym: ^Elf64_Sym) -> (section_index: int, ok: bool) {
-	if sym.shndx == SHN_UNDEF || sym.shndx >= 0xFF00 || int(sym.shndx) >= len(view.sections) {
+// The index of the section that defines symbol. Not ok for undefined, absolute and common symbols
+elf_symbol_section_index :: proc "contextless" (view: Elf_View, symbol: Elf64_Sym) -> (section_index: int, ok: bool) {
+	if symbol.shndx == SHN_UNDEF || symbol.shndx >= 0xFF00 || int(symbol.shndx) >= len(view.sections) {
 		return
 	}
-	return int(sym.shndx), true
+	return int(symbol.shndx), true
 }
 
 Elf_Symbols :: struct {
-	symbols: map[string]uintptr, // stable key (data_key) -> live address
+	symbols: map[string]uintptr, // stable_key -> live address
 	starts:  [dynamic]uintptr,   // live address of every symbol
-	tls:     map[string]uintptr, // stable key (data_key) -> offset in the TLS block, for STT_TLS
+	tls:     map[string]uintptr, // stable_key -> offset in the TLS block, for STT_TLS
 }
 
-// With `stable_keys`, statics are indexed by data_key, for lookups from a later build; without,
+// With `stable_keys`, statics are indexed by stable_key, for lookups from a later build; without,
 // by their full link name, for lookups from the same build.
-read_elf_symbols :: proc(view: ^Elf_View, bias: uintptr, allocator := context.allocator, stable_keys := true) -> (out: Elf_Symbols) {
+read_elf_symbols :: proc(view: Elf_View, bias: uintptr, stable_keys := true, allocator := context.allocator) -> (out: Elf_Symbols) {
 	out.symbols = make(map[string]uintptr, allocator)
 	out.starts = make([dynamic]uintptr, allocator)
 	out.tls = make(map[string]uintptr, allocator)
@@ -237,35 +241,34 @@ read_elf_symbols :: proc(view: ^Elf_View, bias: uintptr, allocator := context.al
 	keys: Static_Keys
 	if stable_keys {
 		names := make([dynamic]string, context.temp_allocator)
-		for &sym in view.syms {
-			append(&names, elf_symbol_name(view, &sym))
+		for symbol in view.symbols {
+			append(&names, elf_symbol_name(view, symbol))
 		}
-		keys = static_keys_make(names[:])
+		keys = make_static_keys(names[:])
 	}
 
 	ambiguous := make(map[string]bool, context.temp_allocator)
-	for &sym in view.syms {
-		section_index := elf_symbol_section_index(view, &sym) or_continue
+	for symbol in view.symbols {
+		section_index := elf_symbol_section_index(view, symbol) or_continue
 		if view.sections[section_index].flags & SHF_ALLOC == 0 {
-			// Not in memory
 			continue
 		}
-		sym_type := elf_symbol_type(sym.info)
-		if sym_type == STT_SECTION || sym_type == STT_FILE {
+		symbol_type := symbol.info.type
+		if symbol_type == STT_SECTION || symbol_type == STT_FILE {
 			continue
 		}
-		name := elf_symbol_name(view, &sym)
+		name := elf_symbol_name(view, symbol)
 		if name == "" {
 			continue
 		}
-		key := data_key(keys, name)
-		if sym_type == STT_TLS {
-			index_add(&out.tls, &ambiguous, key, uintptr(sym.value), allocator)
+		key := stable_key(keys, name)
+		if symbol_type == STT_TLS {
+			add_unambiguous_symbol(&out.tls, &ambiguous, key, uintptr(symbol.value), allocator)
 			continue
 		}
-		live_address := bias + uintptr(sym.value)
+		live_address := bias + uintptr(symbol.value)
 		append(&out.starts, live_address)
-		index_add(&out.symbols, &ambiguous, key, live_address, allocator)
+		add_unambiguous_symbol(&out.symbols, &ambiguous, key, live_address, allocator)
 	}
 	return
 }

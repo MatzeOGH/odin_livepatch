@@ -1,8 +1,9 @@
 package main
 
-// Linux only. patch() stops the other threads with LIVEPATCH_SIGNAL. A thread that blocks this
-// signal, like an audio thread that a C library starts, is not stopped: the patch must still
+// On Linux, patch() stops the other threads with LIVEPATCH_SIGNAL. A thread that blocks all
+// signals, like an audio thread that a C library starts, is not stopped: the patch must still
 // finish, and the thread keeps running. The thread does not run patched code.
+// On macOS, patch() stops threads without a signal: the patch must also finish.
 
 import lp "../../../livepatch"
 import "core:fmt"
@@ -23,8 +24,7 @@ ticks: int
 
 blocker :: proc() {
 	set: posix.sigset_t
-	posix.sigemptyset(&set)
-	posix.sigaddset(&set, posix.Signal(lp.LIVEPATCH_SIGNAL))
+	posix.sigfillset(&set) // holds LIVEPATCH_SIGNAL on Linux
 	posix.pthread_sigmask(.BLOCK, &set, nil)
 	for {
 		sync.atomic_add(&ticks, 1)
@@ -34,14 +34,24 @@ blocker :: proc() {
 
 setup :: proc() {
 	thread.create_and_start(blocker)
-	time.sleep(20 * time.Millisecond)
+}
+
+// Waits up to 10 s for a tick
+blocker_runs :: proc() -> bool {
+	before := sync.atomic_load(&ticks)
+	start := time.tick_now()
+	for time.tick_since(start) < 10 * time.Second {
+		if sync.atomic_load(&ticks) > before {
+			return true
+		}
+		time.sleep(time.Millisecond)
+	}
+	return false
 }
 
 checks :: proc(v: int) {
 	check("value", value(), v)
-	before := sync.atomic_load(&ticks)
-	time.sleep(20 * time.Millisecond)
-	check("the blocking thread runs", sync.atomic_load(&ticks) > before, true)
+	check("the blocking thread runs", blocker_runs(), true)
 }
 
 // The test harness. Each test has its own copy. A test defines LAST_VERSION, setup and checks, or its own main.

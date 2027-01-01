@@ -4,7 +4,6 @@ package livepatch
 import "core:fmt"
 import "core:mem"
 import "core:os"
-import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -23,7 +22,7 @@ exe_view:  Elf_View
 exe_bias:  uintptr
 exe_start: uintptr // the live image
 exe_end:   uintptr
-exe_tls:   map[string]uintptr // stable key (data_key): offset in the exe's TLS template
+exe_tls:   map[string]uintptr // stable_key: offset in the exe's TLS template
 
 exe_probe: u8
 
@@ -39,111 +38,84 @@ exe_image_size :: proc "contextless" () -> uintptr {
 
 load_exe_symbols :: proc(exe_path: string) {
 	view, ok := parse_elf(exe_file)
-	if !ok || view.symtab == 0 {
+	if !ok || view.symbol_table == 0 {
 		return
 	}
 	probe_value: uintptr
 	found := false
-	for &sym in view.syms {
-		_ = elf_symbol_section_index(&view, &sym) or_continue
-		if elf_symbol_name(&view, &sym) == "livepatch::exe_probe" {
-			probe_value, found = uintptr(sym.value), true
+
+	for symbol in view.symbols {
+		_ = elf_symbol_section_index(view, symbol) or_continue
+		if elf_symbol_name(view, symbol) == "livepatch::exe_probe" {
+			probe_value, found = uintptr(symbol.value), true
 			break
 		}
 	}
+
 	if !found {
 		return
 	}
+
 	exe_bias = uintptr(&exe_probe) - probe_value
 
 	link_start, link_end := max(uintptr), uintptr(0)
-	for &segment in view.segments {
+	for segment in view.segments {
 		if segment.type == PT_LOAD {
 			link_start = min(link_start, uintptr(segment.vaddr))
 			link_end = max(link_end, uintptr(segment.vaddr + segment.memsz))
 		}
 	}
+
 	if link_start >= link_end {
 		return
 	}
+
 	exe_start = mem.align_backward_uintptr(exe_bias + link_start, PAGE_SIZE)
 	exe_end = mem.align_forward_uintptr(exe_bias + link_end, PAGE_SIZE)
 	exe_view = view
 
-	exe_symbols := read_elf_symbols(&view, exe_bias, context.allocator)
+	sections := make([dynamic]Exe_Section)
+
+	for section in view.sections {
+		if section.flags & SHF_ALLOC == 0 {
+			continue
+		}
+		append(&sections, Exe_Section{
+			name        = elf_section_name(view, section),
+			start       = exe_bias + uintptr(section.addr),
+			size        = int(section.size),
+			code        = section.flags & SHF_EXECINSTR != 0,
+			variable    = section_holds_variables(view, section),
+			file_offset = int(section.offset),
+			file_size   = 0 if section.type == SHT_NOBITS else int(section.size),
+		})
+	}
+	exe_sections = sections[:]
+
+	exe_symbols := read_elf_symbols(view, exe_bias)
 	slice.sort(exe_symbols.starts[:])
-	exe_map = exe_symbols.symbols
-	exe_starts = exe_symbols.starts[:]
+	exe_addresses = exe_symbols.symbols
+	exe_symbol_starts = exe_symbols.starts[:]
 	exe_tls = exe_symbols.tls
-	for &sym in view.syms {
-		if elf_symbol_type(sym.info) == STT_OBJECT && sym.size > 0 {
-			_ = elf_symbol_section_index(&view, &sym) or_continue
-			address := exe_bias + uintptr(sym.value)
-			variable_sizes[address] = max(variable_sizes[address], int(sym.size))
+
+	for symbol in view.symbols {
+		if symbol.info.type == STT_OBJECT && symbol.size > 0 {
+			_ = elf_symbol_section_index(view, symbol) or_continue
+			address := exe_bias + uintptr(symbol.value)
+			variable_sizes[address] = max(variable_sizes[address], int(symbol.size))
 		}
 	}
-}
-
-// The end of the exe section that holds `addr`, or `addr` if no section holds it
-exe_section_end :: proc(addr: uintptr) -> int {
-	if section, found := exe_section_at(addr); found {
-		return int(exe_bias + uintptr(section.addr) + uintptr(section.size))
-	}
-	return int(addr)
-}
-
-exe_holds_variable :: proc(addr: uintptr) -> bool {
-	section := exe_section_at(addr) or_return
-	return section_holds_variables(&exe_view, section)
-}
-
-exe_holds_code :: proc(addr: uintptr) -> bool {
-	section := exe_section_at(addr) or_return
-	return section.flags & SHF_EXECINSTR != 0
-}
-
-exe_section_at :: proc(addr: uintptr) -> (section: ^Elf64_Shdr, ok: bool) {
-	for &candidate in exe_view.sections {
-		start := exe_bias + uintptr(candidate.addr)
-		if candidate.flags & SHF_ALLOC != 0 && addr >= start && addr < start + uintptr(candidate.size) {
-			return &candidate, true
-		}
-	}
-	return
-}
-
-// The live address and size of the first exe section with this name
-exe_section_named :: proc(name: string) -> (addr: uintptr, size: int, ok: bool) {
-	for &section in exe_view.sections {
-		if section.flags & SHF_ALLOC != 0 && elf_section_name(&exe_view, &section) == name {
-			return exe_bias + uintptr(section.addr), int(section.size), true
-		}
-	}
-	return
-}
-
-exe_file_byte :: proc(addr: uintptr) -> (file_byte: u8, ok: bool) {
-	link_addr := addr - exe_bias
-	for &segment in exe_view.segments {
-		if segment.type == PT_LOAD && link_addr >= uintptr(segment.vaddr) && link_addr < uintptr(segment.vaddr + segment.filesz) {
-			file_offset := int(segment.offset) + int(link_addr - uintptr(segment.vaddr))
-			if file_offset < len(exe_file) {
-				return exe_file[file_offset], true
-			}
-			return
-		}
-	}
-	return
 }
 
 exe_tls_offset :: proc(name: string, keys: Static_Keys = nil) -> (offset: i64, ok: bool) {
 	@(static) delta: i64
 	@(static) have_delta: bool
-	key := data_key(keys, name)
+	key := stable_key(keys, name)
 	if key == "" {
 		return
 	}
 	value := exe_tls[key] or_return
+
 	if !have_delta {
 		probe_value := exe_tls["livepatch::tls_probe"] or_return
 		thread_pointer: uintptr
@@ -154,6 +126,7 @@ exe_tls_offset :: proc(name: string, keys: Static_Keys = nil) -> (offset: i64, o
 		delta = i64(uintptr(&tls_probe)) - i64(thread_pointer) - i64(probe_value)
 		have_delta = true
 	}
+
 	return i64(value) + delta, true
 }
 
@@ -161,7 +134,8 @@ make_exe_writable :: proc() -> Error {
 	if system_page_size := posix.sysconf(._PAGESIZE); int(system_page_size) != int(PAGE_SIZE) {
 		return Commit_Failed{os_error = os.Platform_Error(linux.Errno.EINVAL)}
 	}
-	for &segment in exe_view.segments {
+
+	for segment in exe_view.segments {
 		if segment.type == PT_LOAD && segment.flags & PF_X != 0 {
 			page_start := mem.align_backward_uintptr(exe_bias + uintptr(segment.vaddr), PAGE_SIZE)
 			page_end := mem.align_forward_uintptr(exe_bias + uintptr(segment.vaddr + segment.memsz), PAGE_SIZE)
@@ -170,16 +144,19 @@ make_exe_writable :: proc() -> Error {
 			}
 		}
 	}
+
 	if type_table, found := exe_symbol_address("runtime::type_table"); found {
 		page_start := mem.align_backward_uintptr(uintptr(type_table), PAGE_SIZE)
 		page_end := mem.align_forward_uintptr(uintptr(type_table) + size_of([]rawptr), PAGE_SIZE)
 		protection := linux.Mem_Protection{.READ, .WRITE}
-		for &segment in exe_view.segments {
+
+		for segment in exe_view.segments {
 			start := exe_bias + uintptr(segment.vaddr)
 			if segment.type == PT_LOAD && segment.flags & PF_X != 0 && page_end > start && page_start < start + uintptr(segment.memsz) {
 				protection += {.EXEC} // shares a page with code
 			}
 		}
+
 		if protect_err := linux.mprotect(rawptr(page_start), uint(page_end - page_start), protection); protect_err != .NONE {
 			return Commit_Failed{os_error = os.Platform_Error(protect_err)}
 		}
@@ -187,10 +164,9 @@ make_exe_writable :: proc() -> Error {
 	return nil
 }
 
-mapped_sizes: map[uintptr]int
-alloc_error:  linux.Errno
+alloc_error: linux.Errno
 
-page_alloc_at :: proc(addr: uintptr, size: int, commit: bool) -> rawptr {
+page_alloc_at :: proc(address: uintptr, size: int, commit: bool) -> rawptr {
 	protection := linux.Mem_Protection{}
 	flags := linux.Map_Flags{.PRIVATE, .ANONYMOUS, .FIXED_NOREPLACE}
 	if commit {
@@ -198,18 +174,17 @@ page_alloc_at :: proc(addr: uintptr, size: int, commit: bool) -> rawptr {
 	} else {
 		flags += {.NORESERVE}
 	}
-	mem, map_err := linux.mmap(addr, uint(size), protection, flags)
+	mem, map_err := linux.mmap(address, uint(size), protection, flags)
 	if map_err != .NONE {
 		if map_err != .EEXIST {
 			alloc_error = map_err // for example EACCES, when SELinux denies execmem
 		}
 		return nil
 	}
-	if uintptr(mem) != addr {
+	if uintptr(mem) != address {
 		linux.munmap(mem, uint(size))
 		return nil
 	}
-	mapped_sizes[addr] = size
 	return mem
 }
 
@@ -220,14 +195,11 @@ last_alloc_error :: proc() -> os.Error {
 	return os.Platform_Error(alloc_error)
 }
 
-page_free :: proc(mem: rawptr) {
-	if size, found := mapped_sizes[uintptr(mem)]; found {
-		linux.munmap(mem, uint(size))
-		delete_key(&mapped_sizes, uintptr(mem))
-	}
+page_free :: proc(mem: rawptr, size: int) {
+	linux.munmap(mem, uint(size))
 }
 
-commit_at :: proc(start: uintptr, size: int) -> bool {
+commit_pages_at :: proc(start: uintptr, size: int) -> bool {
 	for page := mem.align_backward_uintptr(start, PAGE_SIZE); page < start + uintptr(size); page += PAGE_SIZE {
 		if page in own_pages {
 			continue
@@ -251,7 +223,7 @@ commit_at :: proc(start: uintptr, size: int) -> bool {
 own_pages: map[uintptr]bool
 
 // x86-64 keeps the instruction cache coherent with stores
-flush_icache :: proc "contextless" (addr: rawptr, size: int) {}
+flush_icache :: proc "contextless" (address: rawptr, size: int) {}
 
 MAX_STOPPED :: 1024
 
@@ -262,43 +234,42 @@ STOP_WAIT_ATTEMPTS :: 2000
 UCONTEXT_PC :: 40 + 16 * 8
 
 Stop_Entry :: struct {
-	tid:      i32, // 0 once the thread is gone
-	acked:    u32, // the stop generation that the thread acknowledged
-	pc:       uintptr,
-	unpaused: bool, // it blocks the signal, so it keeps running
+	tid:              i32, // 0 once the thread is gone
+	acked_generation: u32, // the stop generation that the thread acknowledged
+	pc:               uintptr,
+	unpaused:         bool, // it blocks the signal, so it keeps running
 }
 
 stop: struct {
-	entries:   [MAX_STOPPED]Stop_Entry,
-	count:     int,
-	gen:       u32,           // the current stop
-	released:  sync.Futex,    // stopped threads wait until it reaches their generation
-	installed: bool,
+	entries:    [MAX_STOPPED]Stop_Entry,
+	count:      int,
+	generation: u32,           // the current stop
+	released:   sync.Futex,    // stopped threads wait until it reaches their generation
+	installed:  bool,
 }
 
-// The stopped threads are in `stop`
-Suspended_Threads :: struct {}
-
 stop_handler :: proc "c" (signal: posix.Signal, info: ^posix.siginfo_t, ucontext: rawptr) {
-	generation := sync.atomic_load(&stop.gen)
+	generation := sync.atomic_load(&stop.generation)
 	if i32(u32(sync.atomic_load(&stop.released)) - generation) >= 0 {
 		return // late, from a stop that is over
 	}
 	thread_id := i32(linux.gettid())
 	listed := sync.atomic_load(&stop.count)
 	found := false
-	for i in 0 ..< listed {
-		entry := &stop.entries[i]
+
+	for &entry in stop.entries[:listed] {
 		if sync.atomic_load(&entry.tid) == thread_id {
 			entry.pc = (^uintptr)(uintptr(ucontext) + UCONTEXT_PC)^
-			sync.atomic_store(&entry.acked, generation)
+			sync.atomic_store(&entry.acked_generation, generation)
 			found = true
 			break
 		}
 	}
+
 	if !found {
 		return // not listed yet: the signal for this stop follows
 	}
+
 	for {
 		released := sync.atomic_load(&stop.released)
 		if i32(u32(released) - generation) >= 0 {
@@ -312,6 +283,7 @@ install_stop_handler :: proc() -> bool {
 	if stop.installed {
 		return true
 	}
+
 	action: posix.sigaction_t
 	action.sa_sigaction = stop_handler
 	action.sa_flags = {.SIGINFO, .RESTART}
@@ -322,22 +294,39 @@ install_stop_handler :: proc() -> bool {
 	return true
 }
 
-suspend_others :: proc() -> (handles: Suspended_Threads, ok: bool) {
+suspend_other_threads :: proc() -> bool {
 	install_stop_handler() or_return
-	generation := stop.gen + 1
+	wait_for_handlers()
+	generation := stop.generation + 1
 	sync.atomic_store(&stop.count, 0)
-	sync.atomic_store(&stop.gen, generation)
+	sync.atomic_store(&stop.generation, generation)
 
 	pid := linux.getpid()
 	self_tid := i32(linux.gettid())
+
 	for {
 		added, fits := signal_new_threads(pid, self_tid, generation)
 		if !fits {
-			return handles, false
+			return false
 		}
 		wait_for_acks(pid, generation) or_return
 		if !added {
-			return handles, true
+			return true
+		}
+	}
+}
+
+// A thread in stop_handler blocks the signal, and must not look like a thread that blocks it itself
+wait_for_handlers :: proc() {
+	for entry in stop.entries[:stop.count] {
+		if entry.tid == 0 || entry.unpaused {
+			continue
+		}
+		for _ in 0 ..< STOP_WAIT_ATTEMPTS {
+			if !blocks_stop_signal(entry.tid) {
+				break
+			}
+			time.sleep(time.Millisecond)
 		}
 	}
 }
@@ -350,6 +339,7 @@ signal_new_threads :: proc(pid: linux.Pid, self_tid: i32, generation: u32) -> (a
 	}
 	defer linux.close(task_dir)
 	dirent_buffer: [8192]u8
+
 	for {
 		bytes_read, getdents_err := linux.getdents(task_dir, dirent_buffer[:])
 		if getdents_err != .NONE {
@@ -369,16 +359,17 @@ signal_new_threads :: proc(pid: linux.Pid, self_tid: i32, generation: u32) -> (a
 				fits = false
 				continue
 			}
+
 			entry := &stop.entries[stop.count]
-			entry.acked, entry.pc, entry.unpaused = 0, 0, false
-			if blocks_stop_signal(thread_id) {
-				entry.acked, entry.unpaused = generation, true
-				sync.atomic_store(&entry.tid, thread_id)
-				sync.atomic_store(&stop.count, stop.count + 1)
-				continue
-			}
+			unpaused := blocks_stop_signal(thread_id)
+			entry.acked_generation, entry.pc, entry.unpaused = unpaused ? generation : 0, 0, unpaused
 			sync.atomic_store(&entry.tid, thread_id)
 			sync.atomic_store(&stop.count, stop.count + 1)
+
+			if unpaused {
+				continue
+			}
+
 			if kill_err := linux.tgkill(pid, linux.Pid(thread_id), linux.Signal(LIVEPATCH_SIGNAL)); kill_err != .NONE {
 				sync.atomic_store(&entry.tid, 0)
 				if kill_err != .ESRCH {
@@ -393,10 +384,9 @@ signal_new_threads :: proc(pid: linux.Pid, self_tid: i32, generation: u32) -> (a
 wait_for_acks :: proc(pid: linux.Pid, generation: u32) -> bool {
 	for _ in 0 ..< STOP_WAIT_ATTEMPTS {
 		all_acked := true
-		for i in 0 ..< stop.count {
-			entry := &stop.entries[i]
+		for &entry in stop.entries[:stop.count] {
 			thread_id := sync.atomic_load(&entry.tid)
-			if thread_id == 0 || sync.atomic_load(&entry.acked) == generation {
+			if thread_id == 0 || sync.atomic_load(&entry.acked_generation) == generation {
 				continue
 			}
 			if linux.tgkill(pid, linux.Pid(thread_id), linux.Signal(0)) == .ESRCH {
@@ -414,8 +404,8 @@ wait_for_acks :: proc(pid: linux.Pid, generation: u32) -> bool {
 }
 
 is_listed :: proc(thread_id: i32) -> bool {
-	for i in 0 ..< stop.count {
-		if stop.entries[i].tid == thread_id {
+	for entry in stop.entries[:stop.count] {
+		if entry.tid == thread_id {
 			return true
 		}
 	}
@@ -443,32 +433,27 @@ blocks_stop_signal :: proc(thread_id: i32) -> bool {
 	return parsed && blocked_mask & (1 << uint(LIVEPATCH_SIGNAL - 1)) != 0
 }
 
-ip_conflicts :: proc(handles: Suspended_Threads, unwritten: []rawptr) -> bool {
-	for i in 0 ..< stop.count {
-		entry := &stop.entries[i]
-		if sync.atomic_load(&entry.tid) != 0 && !entry.unpaused && in_unwritten_site(entry.pc, unwritten) {
+any_thread_in_unwritten_site :: proc(unwritten_sites: []^Redirect_Site) -> bool {
+	for &entry in stop.entries[:stop.count] {
+		if sync.atomic_load(&entry.tid) != 0 && !entry.unpaused && in_unwritten_site(entry.pc, unwritten_sites) {
 			return true
 		}
 	}
 	return false
 }
 
-unpaused_threads :: proc() -> (count: int) {
-	for i in 0 ..< stop.count {
-		if stop.entries[i].unpaused && stop.entries[i].tid != 0 {
+unpaused_thread_count :: proc() -> (count: int) {
+	for entry in stop.entries[:stop.count] {
+		if entry.unpaused && entry.tid != 0 {
 			count += 1
 		}
 	}
 	return
 }
 
-resume_all :: proc(handles: Suspended_Threads) {
-	sync.atomic_store(&stop.released, sync.Futex(stop.gen))
+resume_other_threads :: proc() {
+	sync.atomic_store(&stop.released, sync.Futex(stop.generation))
 	sync.futex_broadcast(&stop.released)
-}
-
-current_process_id :: proc() -> int {
-	return int(linux.getpid())
 }
 
 debugger_attached :: proc() -> bool {
@@ -481,28 +466,17 @@ debugger_attached :: proc() -> bool {
 	return strings.trim_space(tracer) != "0"
 }
 
-loaded_export :: proc(name: string) -> (addr: rawptr, ok: bool) {
+loaded_export :: proc(name: string) -> (address: rawptr, ok: bool) {
 	if strings.contains(name, "::") {
 		return
 	}
 	c_name := strings.clone_to_cstring(name, context.temp_allocator)
-	symbol_addr := posix.dlsym(nil, c_name) // RTLD_DEFAULT
-	return symbol_addr, symbol_addr != nil
+	symbol_address := posix.dlsym(nil, c_name) // RTLD_DEFAULT
+	return symbol_address, symbol_address != nil
 }
-
-build_command :: proc(script, output_dir: string) -> []string {
-	return slice.clone([]string{"/bin/sh", script, output_dir}, context.temp_allocator)
-}
-
-// The linker of the patch module: a name to find on PATH, or a path. The environment
-// variable LIVEPATCH_LD overrides it. Empty: the first of LINKER_SEARCH that is on PATH.
-LIVEPATCH_LD :: #config(LIVEPATCH_LD, "")
 
 LINKER_SEARCH :: [?]string{"ld.lld", "mold", "ld"}
 
-// The linker kinds that patch() knows, with their flags. %x is the base address of the patch
-// module. The first kind whose text is in the first line of `--version` is used. mold prints
-// "compatible with GNU ld", so it comes before GNU ld.
 Linker_Kind :: struct {
 	version, flags: string,
 }
@@ -525,7 +499,7 @@ run_linker :: proc(objects: []Loaded_Object, absolute_object_path, stem: string,
 	linker_path, flags, found := find_linker()
 	if !found {
 		return Load_Failed{kind = .Cannot_Run_Linker, output = error_text(
-			"no known linker found: install lld, mold or GNU ld, or set LIVEPATCH_LD")}
+			"no known linker found: install lld, mold or GNU ld, or set LIVEPATCH_LINKER in the build script")}
 	}
 	elf_path := strings.concatenate({stem, ".elf"}, context.temp_allocator)
 
@@ -543,24 +517,23 @@ run_linker :: proc(objects: []Loaded_Object, absolute_object_path, stem: string,
 		return Load_Failed{kind = .Cannot_Write_File, os_error = write_err}
 	}
 
-	process_desc := os.Process_Desc{command = []string{linker_path, strings.concatenate({"@", response_path}, context.temp_allocator)}}
-	state, stdout, stderr, exec_err := os.process_exec(process_desc, context.temp_allocator)
-	if exec_err != nil {
-		return Load_Failed{kind = .Cannot_Run_Linker, os_error = exec_err}
-	}
-	if state.exit_code != 0 {
-		return Load_Failed{kind = .Link_Failed, output = error_text(len(stderr) > 0 ? string(stderr) : string(stdout))}
-	}
+	run_linker_command({linker_path, strings.concatenate({"@", response_path}, context.temp_allocator)}) or_return
+	os.remove(response_path) // kept when the link fails, to examine the command
 	return nil
 }
 
-// The linker to use and its flags
+@(private = "file")
+found_linker_path, found_linker_flags: string
+
 find_linker :: proc() -> (path, flags: string, ok: bool) {
-	choice := os.lookup_env("LIVEPATCH_LD", context.temp_allocator) or_else LIVEPATCH_LD
+	if found_linker_path != "" {
+		return found_linker_path, found_linker_flags, true
+	}
+	choice := "" if LIVEPATCH_LINKER == "default" else "ld.lld" if LIVEPATCH_LINKER == "lld" else LIVEPATCH_LINKER
 	search := LINKER_SEARCH
 	names := []string{choice} if choice != "" else search[:]
 	for name in names {
-		path = name if strings.contains(name, "/") else on_path(name) or_continue
+		path = name if strings.contains(name, "/") else find_on_path(name) or_continue
 		process_desc := os.Process_Desc{command = []string{path, "--version"}}
 		_, stdout, _, exec_err := os.process_exec(process_desc, context.temp_allocator)
 		if exec_err != nil {
@@ -569,28 +542,47 @@ find_linker :: proc() -> (path, flags: string, ok: bool) {
 		first_line, _, _ := strings.partition(string(stdout), "\n")
 		for kind in LINKER_KINDS {
 			if strings.contains(first_line, kind.version) {
-				return path, kind.flags, true
+				found_linker_path = strings.clone(path)
+				found_linker_flags = kind.flags
+				return found_linker_path, found_linker_flags, true
 			}
 		}
 	}
 	return
 }
 
-on_path :: proc(name: string) -> (path: string, ok: bool) {
-	rest, _ := os.lookup_env("PATH", context.temp_allocator)
-	for dir in strings.split_iterator(&rest, ":") {
-		if dir == "" {
-			continue
-		}
-		candidate, _ := filepath.join({dir, name}, context.temp_allocator)
-		if os.exists(candidate) {
-			return candidate, true
-		}
+@(private = "file") registered_blocks: int // the first trampoline_blocks, which the debugger has symbols for
+
+// An ELF file for the debugger: a symbol for each trampoline of a block. In code without a symbol,
+// lldb does not find the caller, and a step over a call through it does not stop at the next line.
+trampoline_symfile :: proc(block: uintptr) -> []byte {
+	NAMES :: "\x00livepatch_jump\x00.text\x00" // index 0 is the empty name
+	File :: struct {
+		header:   Elf64_Ehdr,
+		sections: [4]Elf64_Shdr, // the empty one, the code, the symbols, the names
+		symbols:  [1 + TRAMPOLINE_BLOCK_SIZE / TRAMPOLINE_SIZE]Elf64_Sym, // the first is empty
+		names:    [len(NAMES)]u8,
 	}
-	return
+	file := new(File)
+	file.header = {type = ET_EXEC, machine = ELF_MACHINE, version = 1, shoff = u64(offset_of(File, sections)), ehsize = size_of(Elf64_Ehdr),
+	               shentsize = size_of(Elf64_Shdr), shnum = len(file.sections), shstrndx = 3}
+	copy(file.header.ident[:], "\x7fELF\x02\x01\x01") // 64-bit, little endian, version 1
+	file.sections[1] = {name = u32(strings.index(NAMES, ".text")), type = SHT_NOBITS, flags = SHF_ALLOC | SHF_EXECINSTR,
+	                    addr = u64(block), size = TRAMPOLINE_BLOCK_SIZE, addralign = 16}
+	file.sections[2] = {type = SHT_SYMTAB, offset = u64(offset_of(File, symbols)), size = size_of(file.symbols), link = 3, info = 1,
+	                    addralign = 8, entsize = size_of(Elf64_Sym)}
+	file.sections[3] = {type = SHT_STRTAB, offset = u64(offset_of(File, names)), size = size_of(file.names), addralign = 1}
+	for &symbol, i in file.symbols[1:] {
+		symbol = {name = 1, info = {type = STT_FUNC, binding = STB_GLOBAL}, shndx = 1, value = u64(block) + u64(i * TRAMPOLINE_SIZE), size = TRAMPOLINE_SIZE}
+	}
+	copy(file.names[:], NAMES)
+	return mem.ptr_to_bytes(file)
 }
 
-load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object) -> (module: Patch_Module, err: Error) {
+load_patch_module :: proc(stem: string, base: uintptr, reserved: int, objects: []Loaded_Object, merged: Merged_Symbols) -> (module: Patch_Module, err: Error) {
+	defer if err != nil {
+		page_free(rawptr(base), reserved)
+	}
 	elf_path := strings.concatenate({stem, ".elf"}, context.temp_allocator)
 	attached := debugger_attached()
 	allocator := attached ? context.allocator : context.temp_allocator
@@ -598,8 +590,11 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object)
 	if read_err != nil {
 		return {}, Load_Failed{kind = .Load_Library_Failed, os_error = read_err}
 	}
+
 	defer if err != nil {
 		delete(data, allocator)
+	} else {
+		os.remove(elf_path)
 	}
 	view, ok := parse_elf(data)
 	if !ok || view.header.type != ET_EXEC {
@@ -607,34 +602,30 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object)
 	}
 
 	start, end := max(uintptr), uintptr(0)
-	for &segment in view.segments {
+	for segment in view.segments {
 		if segment.type == PT_LOAD {
 			start = min(start, mem.align_backward_uintptr(uintptr(segment.vaddr), PAGE_SIZE))
 			end = max(end, mem.align_forward_uintptr(uintptr(segment.vaddr + segment.memsz), PAGE_SIZE))
 		}
 	}
-	if start != base || end <= start {
+	reserved_end := mem.align_forward_uintptr(base + uintptr(reserved), PAGE_SIZE)
+	if start != base || end <= start || end > reserved_end {
 		return {}, Load_Failed{kind = .Wrong_Load_Base}
 	}
-	mapping, map_err := linux.mmap(start, uint(end - start), {.READ, .WRITE}, {.PRIVATE, .ANONYMOUS, .FIXED_NOREPLACE})
-	if map_err != .NONE || uintptr(mapping) != start {
-		if map_err == .NONE {
-			linux.munmap(mapping, uint(end - start))
-		}
-		return {}, Load_Failed{kind = .Wrong_Load_Base, os_error = os.Platform_Error(map_err)}
+	if protect_err := linux.mprotect(rawptr(start), uint(end - start), {.READ, .WRITE}); protect_err != .NONE {
+		return {}, Load_Failed{kind = .Load_Library_Failed, os_error = os.Platform_Error(protect_err)}
 	}
-	for &segment in view.segments {
+	for segment in view.segments {
 		if segment.type == PT_LOAD && segment.filesz > 0 {
 			if int(segment.offset + segment.filesz) > len(data) || segment.filesz > segment.memsz {
-				linux.munmap(mapping, uint(end - start))
 				return {}, Load_Failed{kind = .Load_Library_Failed}
 			}
 			copy(([^]u8)(rawptr(uintptr(segment.vaddr)))[:segment.filesz], data[segment.offset:][:segment.filesz])
 		}
 	}
 
-	page_protection :: proc(view: ^Elf_View, page: uintptr) -> (protection: linux.Mem_Protection) {
-		for &segment in view.segments {
+	page_protection :: proc(view: Elf_View, page: uintptr) -> (protection: linux.Mem_Protection) {
+		for segment in view.segments {
 			segment_start := uintptr(segment.vaddr)
 			segment_end := uintptr(segment.vaddr + segment.memsz)
 			if segment.type != PT_LOAD || segment_end <= page || segment_start >= page + PAGE_SIZE {
@@ -648,66 +639,32 @@ load_patch_module :: proc(stem: string, base: uintptr, objects: []Loaded_Object)
 	}
 
 	run_start := start
-	run_protection := page_protection(&view, start)
+	run_protection := page_protection(view, start)
 	for page := start + PAGE_SIZE; ; page += PAGE_SIZE {
-		protection := page_protection(&view, page) if page < end else {}
+		protection := page_protection(view, page) if page < end else {}
 		if page < end && protection == run_protection {
 			continue
 		}
-		linux.mprotect(rawptr(run_start), uint(page - run_start), run_protection)
+		if protect_err := linux.mprotect(rawptr(run_start), uint(page - run_start), run_protection); protect_err != .NONE {
+			return {}, Load_Failed{kind = .Load_Library_Failed, os_error = os.Platform_Error(protect_err)}
+		}
 		if page >= end {
 			break
 		}
 		run_start, run_protection = page, protection
 	}
 
+	if end < reserved_end {
+		page_free(rawptr(end), int(reserved_end - end))
+	}
 	if attached {
+		for block in trampoline_blocks[registered_blocks:] {
+			register_with_debugger(trampoline_symfile(uintptr(block)))
+		}
+		registered_blocks = len(trampoline_blocks)
 		register_with_debugger(data)
 	}
-	return read_elf_symbols(&view, 0, context.temp_allocator, stable_keys = false).symbols, nil
-}
-
-when LIVEPATCH {
-
-	Jit_Code_Entry :: struct {
-		next_entry:   ^Jit_Code_Entry,
-		prev_entry:   ^Jit_Code_Entry,
-		symfile_addr: rawptr,
-		symfile_size: u64,
-	}
-
-	Jit_Descriptor :: struct {
-		version:        u32,
-		action_flag:    u32, // 1: register relevant_entry
-		relevant_entry: ^Jit_Code_Entry,
-		first_entry:    ^Jit_Code_Entry,
-	}
-
-	@(export, link_name = "__jit_debug_descriptor")
-	jit_debug_descriptor := Jit_Descriptor{version = 1}
-
-	// The debugger sets a breakpoint here.
-	@(export, link_name = "__jit_debug_register_code")
-	jit_debug_register_code :: proc "c" () {
-		sync.atomic_signal_fence(.Seq_Cst)
-	}
-
-	register_with_debugger :: proc(symfile: []byte) {
-		entry := new(Jit_Code_Entry)
-		entry^ = {next_entry = jit_debug_descriptor.first_entry, symfile_addr = raw_data(symfile), symfile_size = u64(len(symfile))}
-		if entry.next_entry != nil {
-			entry.next_entry.prev_entry = entry
-		}
-		jit_debug_descriptor.first_entry = entry
-		jit_debug_descriptor.relevant_entry = entry
-		jit_debug_descriptor.action_flag = 1
-		jit_debug_register_code()
-	}
-
-} else {
-
-	register_with_debugger :: proc(symfile: []byte) {}
-
+	return read_elf_symbols(view, 0, stable_keys = false, allocator = context.temp_allocator).symbols, nil
 }
 
 when LIVEPATCH {

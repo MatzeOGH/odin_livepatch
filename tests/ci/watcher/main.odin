@@ -1,7 +1,7 @@
 package main
 
 // The source watcher, without a patch: it reports a changed .odin file, also in a directory
-// made after watch_start, and ignores other files.
+// made after watch_start, and ignores other files. The Watcher can move between polls.
 
 import lp "../../../livepatch"
 import "core:fmt"
@@ -34,9 +34,11 @@ main :: proc() {
 	file, _ := filepath.join({root, "a.odin"}, context.allocator)
 	write(file, "package a // 1")
 
-	w, err := lp.watch_start(root)
+	started, err := lp.watch_start(root)
 	check("watch_start", err, nil)
-	check("quiet at the start", changed_soon(&w), false)
+	check("quiet at the start", changed_soon(&started), false)
+	w := started
+	started = {}
 
 	for n in 2 ..= 3 {
 		write(file, fmt.tprintf("package a // %d", n))

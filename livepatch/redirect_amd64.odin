@@ -5,34 +5,41 @@ import "core:mem"
 import "core:slice"
 
 MIRROR_DELTA :: uintptr(0x3333332F) // site + 5 + i32(0xCCCCCCCC) == site - MIRROR_DELTA
-REDIRECT_SIZE :: 5 // jmp rel32
-TRAMP_SIZE :: 32
-TRAMP_TARGET :: 24 // offset of the 8-byte target
-NEAR_WINDOW :: uintptr(0x3C00_0000) // 960MB
+REDIRECT_SIZE :: size_of(Jmp_Rel32)
+TRAMPOLINE_SIZE :: 32
+TRAMPOLINE_TARGET :: 24 // offset of the 8-byte target
+BRANCH_REACH :: uintptr(0x7800_0000) // rel32 reach is 2GB
+MODULE_REACH :: BRANCH_REACH
 
-mirror_ok:    bool
-mirror_start: uintptr
-mirror_end:   uintptr
-used_mirror:  map[uintptr]bool // exe addresses whose mirror slot holds a stub for another site
+Jmp_Rel32 :: struct #packed { opcode: u8, rel: i32 }        // E9 rel32
+Jmp_Rip :: struct #packed { opcode: [2]u8, disp: i32 }      // FF 25 disp32
+Jmp_Abs :: struct #packed { jmp: Jmp_Rip, target: rawptr }  // jmp [rip+0], then the target
+Lea_Rsp_Imm8 :: struct #packed { opcode: [4]u8, imm: i8 }   // lea rsp, [rsp+imm8]
+Lea_Rsp_Imm32 :: struct #packed { opcode: [4]u8, imm: i32 } // lea rsp, [rsp+imm32]
+
+have_mirror:        bool
+mirror_start:       uintptr
+mirror_end:         uintptr
+taken_mirror_slots: map[uintptr]bool // exe addresses whose mirror slot holds a stub for another site
 
 // Call before any other near-exe allocation can take the range.
-mirror_init :: proc() {
+reserve_mirror :: proc() {
 	base := exe_base()
 	size := exe_image_size()
 	start := mem.align_backward_uintptr(base - MIRROR_DELTA, 0x10000)
 	end := base + size - MIRROR_DELTA + 16
 	mirror := page_alloc_at(start, int(end - start), commit = true)
 	if mirror != nil && mirror != rawptr(start) {
-		page_free(mirror)
+		page_free(mirror, int(end - start))
 		mirror = nil
 	}
-	mirror_ok = mirror != nil
-	if mirror_ok {
+	have_mirror = mirror != nil
+	if have_mirror {
 		mirror_start, mirror_end = start, end
 	}
 }
 
-plan_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result) {
+plan_redirect_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result) {
 	live_bytes := ([^]u8)(entry)
 	pristine: [16]u8
 	has_breakpoint: [16]bool
@@ -48,31 +55,31 @@ plan_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result
 	kept_length, stack_undo := 0, 0
 	if has_breakpoint[0] {
 		keepable: bool
-		kept_length, stack_undo, keepable = first_instruction(pristine[:])
+		kept_length, stack_undo, keepable = keepable_first_instruction(pristine[:])
 		if !keepable {
 			return {}, .Breakpoint
 		}
 	}
-	if has_breakpoint[kept_length] || exe_room(entry) < kept_length + 5 {
+	if has_breakpoint[kept_length] || room_before_next_symbol(entry) < kept_length + 5 {
 		return {}, .Breakpoint
 	}
 	site := rawptr(uintptr(entry) + uintptr(kept_length))
-	tramp, have_tramp := alloc_tramp(stack_undo)
-	if !have_tramp {
+	trampoline, have_trampoline := alloc_trampoline(stack_undo)
+	if !have_trampoline {
 		return {}, .No_Memory
 	}
-	call := rawptr(uintptr(tramp) + uintptr(tramp_lea_size(stack_undo)))
+	call := rawptr(uintptr(trampoline) + uintptr(trampoline_lea_size(stack_undo)))
 
-	if !mirror_ok {
+	if !have_mirror {
 		// A plain jmp cannot keep a breakpoint in its displacement.
 		if slice.contains(has_breakpoint[kept_length + 1:][:4], true) {
 			return {}, .Breakpoint
 		}
-		rel32 := i64(uintptr(tramp)) - (i64(uintptr(site)) + 5)
+		rel32 := i64(uintptr(trampoline)) - (i64(uintptr(site)) + 5)
 		if rel32 < i64(min(i32)) || rel32 > i64(max(i32)) {
 			return {}, .No_Memory
 		}
-		return Redirect_Site{site, tramp, call, false}, .Ok
+		return Redirect_Site{site, trampoline, call, false}, .Ok
 	}
 
 	// A stub for each combination of 0xCC and P on the displacement bytes under a breakpoint.
@@ -93,15 +100,15 @@ plan_site :: proc(entry: rawptr) -> (planned: Redirect_Site, result: Plan_Result
 			}
 		}
 		target := uintptr(i64(uintptr(site)) + 5 + i64(transmute(i32)displacement))
-		if !place_stub(rawptr(target), tramp, variant != 0) {
+		if !place_stub(rawptr(target), trampoline, variant != 0) {
 			return {}, variant == 0 ? .No_Memory : .Breakpoint
 		}
 	}
-	return Redirect_Site{site, tramp, call, false}, .Ok
+	return Redirect_Site{site, trampoline, call, false}, .Ok
 }
 
 // A first instruction that a redirect can keep
-first_instruction :: proc(code: []u8) -> (length, undo: int, ok: bool) {
+keepable_first_instruction :: proc(code: []u8) -> (length, undo: int, ok: bool) {
 	switch {
 	case code[0] == 0xEB && code[1] == 0x00: // jmp +0: LLVM -O0 starts a frameless procedure with it
 		return 2, 0, true
@@ -126,131 +133,109 @@ first_instruction :: proc(code: []u8) -> (length, undo: int, ok: bool) {
 	return
 }
 
-place_stub :: proc(target, tramp: rawptr, variant: bool) -> bool {
-	target_addr := uintptr(target)
-	if target_addr >= mirror_start && target_addr + 5 <= mirror_end {
-		owner := target_addr + MIRROR_DELTA // the exe address whose mirror slot this is
+place_stub :: proc(target, trampoline: rawptr, variant: bool) -> bool {
+	target_address := uintptr(target)
+	if target_address >= mirror_start && target_address + 5 <= mirror_end {
+		owner := target_address + MIRROR_DELTA // the exe address whose mirror slot this is
 		if variant {
-			if near_symbol_start(owner) {
+			if symbol_starts_near(owner) {
 				return false
 			}
 			for delta in -4 ..= 4 {
-				if uintptr(int(owner) + delta) in used_mirror {
+				if uintptr(int(owner) + delta) in taken_mirror_slots {
 					return false
 				}
 			}
-			used_mirror[owner] = true
+			taken_mirror_slots[owner] = true
 		}
-		rel32 := i64(uintptr(tramp)) - i64(target_addr + 5)
+		rel32 := i64(uintptr(trampoline)) - i64(target_address + 5)
 		if rel32 < i64(min(i32)) || rel32 > i64(max(i32)) {
 			return false
 		}
-		write_jmp_rel32(target, tramp)
+		write_jmp_rel32(target, trampoline)
 		return true
 	}
-	// jmp [rip+0], then the 8-byte target.
-	commit_at(target_addr, 14) or_return
-	stub := ([^]u8)(target)
-	stub[0], stub[1], stub[2], stub[3], stub[4], stub[5] = 0xFF, 0x25, 0, 0, 0, 0
-	(^u64)(rawptr(target_addr + 6))^ = u64(uintptr(tramp))
+	commit_pages_at(target_address, size_of(Jmp_Abs)) or_return
+	(^Jmp_Abs)(target)^ = {{{0xFF, 0x25}, 0}, trampoline}
 	return true
 }
 
-tramp_block: rawptr
-tramp_used:  int
+TRAMPOLINE_BLOCK_SIZE :: 4096
 
-// [lea rsp, [rsp+undo]] jmp [tramp+TRAMP_TARGET]
-alloc_tramp :: proc(undo := 0) -> (tramp: rawptr, ok: bool) {
-	if tramp_block == nil || tramp_used + TRAMP_SIZE > 4096 {
-		tramp_block = alloc_near(4096)
-		tramp_used = 0
-		if tramp_block == nil {
+trampoline_block:  rawptr // the one with room
+trampoline_used:   int
+trampoline_blocks: [dynamic]rawptr // all, for the debugger
+
+// [lea rsp, [rsp+undo]] jmp [trampoline+TRAMPOLINE_TARGET]
+alloc_trampoline :: proc(undo := 0) -> (trampoline: rawptr, ok: bool) {
+	if trampoline_block == nil || trampoline_used + TRAMPOLINE_SIZE > TRAMPOLINE_BLOCK_SIZE {
+		trampoline_block = alloc_near(TRAMPOLINE_BLOCK_SIZE)
+		trampoline_used = 0
+		if trampoline_block == nil {
 			return
 		}
+		append(&trampoline_blocks, trampoline_block)
 	}
-	tramp = rawptr(uintptr(tramp_block) + uintptr(tramp_used))
-	tramp_used += TRAMP_SIZE
+	trampoline = rawptr(uintptr(trampoline_block) + uintptr(trampoline_used))
+	trampoline_used += TRAMPOLINE_SIZE
 
-	code := ([^]u8)(tramp)
-	lea_size := tramp_lea_size(undo)
+	code := ([^]u8)(trampoline)
+	lea_size := trampoline_lea_size(undo)
 	switch lea_size {
-	case 5:
-		code[0], code[1], code[2], code[3], code[4] = 0x48, 0x8D, 0x64, 0x24, u8(undo) // lea rsp, [rsp+imm8]
-	case 8:
-		code[0], code[1], code[2], code[3] = 0x48, 0x8D, 0xA4, 0x24 // lea rsp, [rsp+imm32]
-		(^i32)(&code[4])^ = i32(undo)
+	case size_of(Lea_Rsp_Imm8):
+		(^Lea_Rsp_Imm8)(trampoline)^ = {{0x48, 0x8D, 0x64, 0x24}, i8(undo)}
+	case size_of(Lea_Rsp_Imm32):
+		(^Lea_Rsp_Imm32)(trampoline)^ = {{0x48, 0x8D, 0xA4, 0x24}, i32(undo)}
 	}
-	// jmp [rip+rel] to TRAMP_TARGET
-	code[lea_size], code[lea_size + 1] = 0xFF, 0x25
-	(^i32)(&code[lea_size + 2])^ = i32(TRAMP_TARGET - (lea_size + 6))
-	slice.fill(code[lea_size + 6:TRAMP_TARGET], 0xCC)
-	(^u64)(rawptr(uintptr(tramp) + TRAMP_TARGET))^ = 0
-	return tramp, true
+	jmp_end := lea_size + size_of(Jmp_Rip)
+	(^Jmp_Rip)(&code[lea_size])^ = {{0xFF, 0x25}, i32(TRAMPOLINE_TARGET - jmp_end)}
+	slice.fill(code[jmp_end:TRAMPOLINE_TARGET], 0xCC)
+	(^u64)(rawptr(uintptr(trampoline) + TRAMPOLINE_TARGET))^ = 0
+	return trampoline, true
 }
 
-tramp_lea_size :: proc(undo: int) -> int {
+trampoline_lea_size :: proc(undo: int) -> int {
 	switch {
 	case undo == 0:
 		return 0
 	case undo < 0x80:
-		return 5
+		return size_of(Lea_Rsp_Imm8)
 	}
-	return 8
+	return size_of(Lea_Rsp_Imm32)
 }
 
-write_tramp_target :: proc "contextless" (tramp, body: rawptr) {
-	(^u64)(rawptr(uintptr(tramp) + TRAMP_TARGET))^ = u64(uintptr(body))
+write_trampoline_target :: proc "contextless" (trampoline, body: rawptr) {
+	(^u64)(rawptr(uintptr(trampoline) + TRAMPOLINE_TARGET))^ = u64(uintptr(body))
 }
 
 write_site_bytes :: proc "contextless" (redirect_site: Redirect_Site) {
-	if mirror_ok {
-		code := ([^]u8)(redirect_site.site)
-		code[0], code[1], code[2], code[3], code[4] = 0xE9, 0xCC, 0xCC, 0xCC, 0xCC
+	if have_mirror {
+		(^Jmp_Rel32)(redirect_site.address)^ = {0xE9, transmute(i32)[4]u8{0xCC, 0xCC, 0xCC, 0xCC}}
 	} else {
-		write_jmp_rel32(redirect_site.site, redirect_site.tramp)
+		write_jmp_rel32(redirect_site.address, redirect_site.trampoline)
 	}
 }
 
 write_jmp_rel32 :: proc "contextless" (site, target: rawptr) {
-	rel32 := i32(i64(uintptr(target)) - (i64(uintptr(site)) + 5))
-	(^u8)(site)^ = 0xE9
-	(^i32)(rawptr(uintptr(site) + 1))^ = rel32
+	rel32 := i32(i64(uintptr(target)) - (i64(uintptr(site)) + size_of(Jmp_Rel32)))
+	(^Jmp_Rel32)(site)^ = {0xE9, rel32}
 }
 
-near_symbol_start :: proc(addr: uintptr) -> bool {
-	index, _ := slice.binary_search(exe_starts, addr - 11)
-	return index < len(exe_starts) && exe_starts[index] < addr + 5
+symbol_starts_near :: proc(address: uintptr) -> bool {
+	index, _ := slice.binary_search(exe_symbol_starts, address - 11)
+	return index < len(exe_symbol_starts) && exe_symbol_starts[index] < address + 5
 }
 
-// `unwritten` holds keys of sites
-write_sites :: proc(unwritten: []rawptr) {
-	for key in unwritten {
-		redirect_site := &sites[key]
+// The exe code is writable, so it cannot fail.
+write_redirect_sites :: proc(unwritten_sites: []^Redirect_Site) -> bool {
+	for redirect_site in unwritten_sites {
 		write_site_bytes(redirect_site^)
-		flush_icache(redirect_site.site, REDIRECT_SIZE)
+		flush_icache(redirect_site.address, REDIRECT_SIZE)
 		redirect_site.written = true
 	}
+	return true
 }
 
-alloc_near :: proc(size: int, commit := true) -> rawptr {
-	exe := exe_base()
-	step :: uintptr(0x0010_0000)
-	for distance := step; distance <= NEAR_WINDOW; distance += step {
-		if exe > distance {
-			if mem := page_alloc_at(exe - distance, size, commit); mem != nil {
-				return mem
-			}
-		}
-		if distance + uintptr(size) <= NEAR_WINDOW {
-			if mem := page_alloc_at(exe + distance, size, commit); mem != nil {
-				return mem
-			}
-		}
-	}
-	return nil
-}
-
-is_near :: proc(addr: uintptr) -> bool {
-	LIMIT :: uintptr(0x4000_0000) // 1GB plus NEAR_WINDOW
-	return abs(int(addr) - int(exe_base())) < int(LIMIT)
+reserve_module_memory :: proc(size: int) -> rawptr {
+	return alloc_near(size, commit = false)
 }

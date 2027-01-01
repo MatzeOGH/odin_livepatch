@@ -1,0 +1,1 @@
+Global_Grew needs symbol sizes. Mach-O has none, as COFF on Windows. run.ps1 skips this test on macOS.

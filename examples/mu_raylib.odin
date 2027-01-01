@@ -24,12 +24,14 @@ atlas_texture :: proc() -> rl.Texture2D {
 		mipmaps = 1,
 		format  = .UNCOMPRESSED_R8G8B8A8,
 	}
-	return rl.LoadTextureFromImage(img) // copies to VRAM; `pixels` can go out of scope after
+	texture := rl.LoadTextureFromImage(img) // copies to VRAM; `pixels` can go out of scope after
+	rl.SetTextureFilter(texture, .BILINEAR)
+	return texture
 }
 
 // Map this frame's raylib input into microui. Call once per frame before `frame`.
 mu_handle_input :: proc(ctx: ^mu.Context) {
-	m := rl.GetMousePosition()
+	m := rl.GetMousePosition() / window_zoom()
 	mx, my := i32(m.x), i32(m.y)
 	mu.input_mouse_move(ctx, mx, my)
 	mu.input_scroll(ctx, 0, i32(rl.GetMouseWheelMove() * -30))
@@ -70,7 +72,10 @@ mu_render :: proc(ctx: ^mu.Context, atlas: rl.Texture2D) {
 			y := c.rect.y + (c.rect.h - src.h) / 2
 			rl.DrawTextureRec(atlas, to_rect(src), {f32(x), f32(y)}, to_color(c.color))
 		case ^mu.Command_Clip:
-			rl.BeginScissorMode(c.rect.x, c.rect.y, c.rect.w, c.rect.h)
+			// The scissor uses window pixels, not the camera
+			rect := to_rect(c.rect)
+			zoom := window_zoom()
+			rl.BeginScissorMode(i32(rect.x * zoom), i32(rect.y * zoom), i32(rect.width * zoom), i32(rect.height * zoom))
 		case ^mu.Command_Jump:
 			// handled inside next_command_iterator
 		}

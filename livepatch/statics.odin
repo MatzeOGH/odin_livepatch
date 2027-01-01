@@ -1,4 +1,4 @@
-#+build windows amd64, linux amd64
+#+build windows amd64, linux amd64, darwin arm64
 package livepatch
 
 import "core:fmt"
@@ -15,7 +15,7 @@ Static_Keys :: map[string]string
 // They nest, as in `main::outer.inner-589$anon-main:a.odin:640`.
 ANON :: "$anon-"
 
-static_split :: proc(name: string) -> (group: string, offset: int, ok: bool) {
+split_static_name :: proc(name: string) -> (group: string, offset: int, ok: bool) {
 	dot := strings.last_index(name, "-.")
 	dash := strings.last_index_byte(name, '-')
 	if dot < 0 || dash <= dot + 2 {
@@ -25,11 +25,11 @@ static_split :: proc(name: string) -> (group: string, offset: int, ok: bool) {
 	return name[:dash], int(value), true
 }
 
-Segment :: struct {
+Name_Segment :: struct {
 	group, start, sep, end, offset: int,
 }
 
-segment_at :: proc(name: string, i: int) -> (segment: Segment, ok: bool) {
+name_segment_at :: proc(name: string, i: int) -> (segment: Name_Segment, ok: bool) {
 	start, sep, group := i, -1, 0
 	switch {
 	case strings.has_prefix(name[i:], ANON):
@@ -73,13 +73,13 @@ segment_at :: proc(name: string, i: int) -> (segment: Segment, ok: bool) {
 }
 
 // The local declarations in a name, from the outermost
-local_segments :: proc(name: string, segments: ^[dynamic]Segment) {
+find_name_segments :: proc(name: string, segments: ^[dynamic]Name_Segment) {
 	clear(segments)
 	for i := 0; i < len(name); i += 1 {
 		if name[i] != '$' && name[i] != '.' {
 			continue
 		}
-		segment := segment_at(name, i) or_continue
+		segment := name_segment_at(name, i) or_continue
 		append(segments, segment)
 		i = segment.end - 1
 	}
@@ -90,7 +90,7 @@ Local_Keys :: struct {
 	keys:    map[string]string,       // name[:end] -> key
 }
 
-local_key :: proc(locals: ^Local_Keys, name: string, segments: []Segment) -> string {
+local_key :: proc(locals: ^Local_Keys, name: string, segments: []Name_Segment) -> string {
 	segment := segments[len(segments) - 1]
 	path := name[:segment.end]
 	if key, found := locals.keys[path]; found {
@@ -107,17 +107,21 @@ local_key :: proc(locals: ^Local_Keys, name: string, segments: []Segment) -> str
 	return key
 }
 
-local_name :: proc(locals: ^Local_Keys, name: string, segments: ^[dynamic]Segment) -> string {
-	local_segments(name, segments)
+replace_local_offsets :: proc(locals: ^Local_Keys, name: string, segments: ^[dynamic]Name_Segment) -> string {
+	find_name_segments(name, segments)
 	if len(segments) == 0 {
 		return name
 	}
 	return strings.concatenate({local_key(locals, name, segments[:]), name[slice.last(segments[:]).end:]}, context.temp_allocator)
 }
 
-Private_Files :: map[string]string // `<pkg>::<name>` -> its file, or "" when it must stay
+Private_Files :: map[Private_Name]string // -> its file, or "" when it must stay
 
-next_private :: proc(name: string, from: int) -> (at, name_start: int, id, file: string, ok: bool) {
+Private_Name :: struct {
+	pkg, name: string,
+}
+
+next_private_name :: proc(name: string, from: int) -> (at, name_start: int, id: Private_Name, file: string, ok: bool) {
 	open := strings.index(name[from:], "::[")
 	if open < 0 {
 		return
@@ -133,14 +137,14 @@ next_private :: proc(name: string, from: int) -> (at, name_start: int, id, file:
 	for pkg > 0 && is_ident_byte(name[pkg - 1]) {
 		pkg -= 1
 	}
-	id = strings.concatenate({name[pkg:at], "::", name[name_start:ident_end(name, name_start)]}, context.temp_allocator)
+	id = {name[pkg:at], name[name_start:ident_end(name, name_start)]}
 	return at, name_start, id, file, true
 }
 
 private_files_add :: proc(files: ^Private_Files, name: string) {
 	from := 0
 	for {
-		_, name_start, id, file := next_private(name, from) or_break
+		_, name_start, id, file := next_private_name(name, from) or_break
 		if other, found := files[id]; !found {
 			files[id] = file
 		} else if other != file {
@@ -154,7 +158,7 @@ private_files_strip :: proc(files: Private_Files, name: string) -> string {
 	out := strings.builder_make(context.temp_allocator)
 	last, from := 0, 0
 	for {
-		at, name_start, id, _ := next_private(name, from) or_break
+		at, name_start, id, _ := next_private_name(name, from) or_break
 		if files[id] != "" {
 			strings.write_string(&out, name[last:at + 2])
 			last = name_start
@@ -168,21 +172,21 @@ private_files_strip :: proc(files: Private_Files, name: string) -> string {
 	return strings.to_string(out)
 }
 
-static_keys_make :: proc(names: []string, allocator := context.temp_allocator) -> Static_Keys {
+make_static_keys :: proc(names: []string) -> Static_Keys {
 	locals := Local_Keys{make(map[string][dynamic]int, context.temp_allocator), make(map[string]string, context.temp_allocator)}
 	statics := make(map[string][dynamic]int, context.temp_allocator)
 	files := make(Private_Files, context.temp_allocator)
-	segments := make([dynamic]Segment, context.temp_allocator)
+	segments := make([dynamic]Name_Segment, context.temp_allocator)
 	for name in names {
 		if !may_have_key(name) {
 			continue
 		}
 		private_files_add(&files, name)
-		local_segments(name, &segments)
+		find_name_segments(name, &segments)
 		for segment in segments {
 			add_offset(&locals.offsets, name[segment.group:segment.sep], segment.offset)
 		}
-		group, offset := static_split(name) or_continue
+		group, offset := split_static_name(name) or_continue
 		add_offset(&statics, group, offset)
 	}
 	// Another file can have a public declaration with the name of a private one
@@ -190,25 +194,25 @@ static_keys_make :: proc(names: []string, allocator := context.temp_allocator) -
 		for name in names {
 			sep := strings.index(name, "::")
 			if sep > 0 && !strings.has_prefix(name[sep:], "::[") {
-				if id := name[:ident_end(name, sep + 2)]; id in files {
+				if id := (Private_Name{name[:sep], name[sep + 2:ident_end(name, sep + 2)]}); id in files {
 					files[id] = ""
 				}
 			}
 		}
 	}
 
-	keys := make(Static_Keys, allocator)
+	keys := make(Static_Keys, context.temp_allocator)
 	for name in names {
 		if !may_have_key(name) || name in keys {
 			continue
 		}
-		key := local_name(&locals, name, &segments)
-		if group, offset, is_static := static_split(name); is_static {
+		key := replace_local_offsets(&locals, name, &segments)
+		if group, offset, is_static := split_static_name(name); is_static {
 			offsets := statics[group][:]
-			key = fmt.tprintf("%s#%d/%d", local_name(&locals, group, &segments), rank_of(offsets, offset), len(offsets))
+			key = fmt.tprintf("%s#%d/%d", replace_local_offsets(&locals, group, &segments), rank_of(offsets, offset), len(offsets))
 		}
 		if key = private_files_strip(files, key); key != name {
-			keys[name] = strings.clone(key, allocator)
+			keys[name] = key
 		}
 	}
 	return keys
@@ -240,15 +244,15 @@ rank_of :: proc(offsets: []int, offset: int) -> (rank: int) {
 }
 
 add_offset :: proc(offsets_by_group: ^map[string][dynamic]int, group: string, offset: int) {
-	if group not_in offsets_by_group {
-		offsets_by_group[group] = make([dynamic]int, context.temp_allocator)
+	_, offsets, just_inserted, _ := map_entry(offsets_by_group, group)
+	if just_inserted {
+		offsets^ = make([dynamic]int, context.temp_allocator)
 	}
-	offsets := &offsets_by_group[group]
 	if !slice.contains(offsets[:], offset) {
 		append(offsets, offset)
 	}
 }
 
-data_key :: proc(keys: Static_Keys, name: string) -> string {
+stable_key :: proc(keys: Static_Keys, name: string) -> string {
 	return keys[name] or_else name
 }

@@ -1,15 +1,15 @@
 # CI tests
 
-Each directory here is one test. GitHub Actions runs all of them on Windows and Linux (`.github/workflows/tests.yml`).
+Each directory here is one test. GitHub Actions runs all of them on Windows, Linux and macOS ARM (`.github/workflows/tests.yml`).
 
 ## Rules for a test
 
 - A test checks one feature. The first comment in `main.odin` tells which.
-- A test has only its own files: `main.odin`, `build.bat` (Windows) and `build.sh` (Linux), and more files or packages if the feature needs them. It does not use a shared script. Most tests have the same build scripts. A test that needs other build flags changes its own copy.
-- A test for one system has only the build script of that system. The runner skips it on the other system. For example, `reject_global_grew` and `thread_blocks_signal` have only `build.sh`.
+- A test has only its own files: `main.odin`, `build.bat` (Windows) and `build.sh` (Linux and macOS), and more files or packages if the feature needs them. It does not use a shared script. Most tests have the same build scripts. A test that needs other build flags changes its own copy.
+- A test for one system has only the build script of that system. The runner skips it on the other system. For example, `reject_global_grew` has only `build.sh`. macOS also uses `build.sh`, so a Linux-only test also has a file `linux_only`, which tells why. A macOS-only test has a file `macos_only`, as `reject_new_objc_selector` does.
 - `VERSION :: #config(VERSION, 1)` selects the version of the code. Use `when VERSION == N` for code that changes shape. The source files do not change during a test.
 - The exe is version 1. The test then applies version 2 and version 3 as patches, or more. Two patches find errors in a patch that works only one time.
-- Each test runs at `-o:none`, `-o:minimal` and `-o:speed`. On Linux, each test also runs as a PIE and with `-reloc-mode:static`. Each test must also build with `LIVEPATCH=false`.
+- Each test runs at `-o:none`, `-o:minimal` and `-o:speed`. On Linux, each test also runs as a PIE and with `-reloc-mode:static`. Each test must also build with `LIVEPATCH=false`. The runner does this build at one `-o:` level only (`-o:none`, or the first level of the run): the level does not change it.
 - The functional tests do not use the source watcher. The `watcher` test checks it on its own.
 
 To add a test, copy a directory and change `main.odin`. The runner and the workflow find the new directory.
@@ -92,11 +92,12 @@ cdb is in the Debugging Tools for Windows, a feature of the Windows SDK.
 
 ## CI
 
-The workflow uses the latest release of Odin, not Odin master.
+The workflow builds Odin master one time for each system.
 
 | Jobs | Runner | Matrix |
 | --- | --- | --- |
 | `Windows x64` | `windows-2025` (its image has cdb) | `-o:none`, `-o:minimal`, `-o:speed` |
 | `Linux x64` | `ubuntu-latest`, with `lld`, `gdb` and `lldb` from apt | the three `-o:` levels, each as a PIE and with `-reloc-mode:static` |
+| `macOS ARM` | `macos-15` and `macos-26`, with `llvm@20` and `lld` from Homebrew | the three `-o:` levels |
 
-Each job runs the tests. The `-o:none` jobs then run the debugger tests as a separate step, also when the tests failed. The output of each step has the full debugger log. Each job writes a table of the results to its summary.
+Each job runs the tests. The `-o:none` jobs then run the debugger tests as a separate step, also when the tests failed. On Linux and macOS, the `-o:speed` jobs run only `debugger_breakpoints` in that step. The macOS debugger step shows its results, but it does not fail the job. The output of each step has the full debugger log. Each job writes a table of the results to its summary.

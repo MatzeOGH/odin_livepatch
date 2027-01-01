@@ -1,6 +1,7 @@
 # Odin Livepatch
 
-Change the code of a running Odin program without a restart. Windows and Linux, x64 only.
+Change the code of a running Odin program without a restart. Windows and Linux on x64, and
+macOS on Apple silicon (arm64).
 
 > **Build Odin from master!**
 
@@ -67,7 +68,7 @@ Import the package with a relative path, a collection
 | --- | --- |
 | `patch(script)` | Build and apply a patch. Blocks for the build. |
 | `patch_start(script)`, `patch_poll()` | Build on a worker thread. Call `patch_poll()` each frame. It applies the patch when the build is done. |
-| `watch_start(root)`, `watch_poll(&w)`, `watch_stop(&w)` | Report a settled change to a `.odin` file below `root`. You call `patch()`. |
+| `watch_start(root, extensions = nil)`, `watch_poll(&w)`, `watch_stop(&w)` | Report a settled change to a `.odin` file below `root`, or to a file with one of the `extensions`, as `{"wgsl"}` or `{".wgsl"}`. You call `patch()`. |
 | `error_delete(err)` | Free the strings in an error. |
 
 On an error, nothing changes. See [Errors and crashes](#errors-and-crashes).
@@ -81,7 +82,7 @@ needs a setup for this signal. See [Linux debugger setup](#linux-debugger-setup)
 | `LIVEPATCH` | `false` | Turns the package on. |
 | `LIVEPATCH_TIMINGS` | `false` | Prints the time of each phase to stderr. |
 | `LIVEPATCH_TOAST` | `false` | Shows a notification after each patch. |
-| `LIVEPATCH_LD` | `""` | Linux: the linker of the patch module. See [Linkers](#linkers). |
+| `LIVEPATCH_LINKER` | `"default"` | The linker of the patch module, with the names of `-linker:`. See [Linkers](#linkers). |
 
 ## What a patch keeps
 
@@ -124,7 +125,15 @@ livepatch matches the code and data of a patch to the exe by their link names.
   After this patch, `on_open` and `on_save` keep their old bodies until `register` runs again.
 - A patch cannot add a `@thread_local` variable.
 - A patch cannot add a global whose initial value the startup code computes (`Global_Needs_Init`).
-- Old code stays in memory. Restart after many patches.
+- A patch cannot add an `@(init)` procedure (`Init_Proc_Added`). An import of a package that has one
+  also adds it, for example `core:image/png`. Restart the program after such a change. If a procedure
+  that the exe already has gets `@(init)`, there is no error, and the procedure does not run.
+- On macOS, a patch cannot use an Objective-C selector or class that the exe does not use
+  (`Global_Needs_Init`). The startup code registers them.
+- On macOS, the exe can have up to 122 MB of code. Large globals and `#load` data do not count.
+- Old code stays in memory. Restart after many patches. Each patch also has its own copy of the
+  large globals and the `#load` data, and all patches must fit in 2 GB near the exe. On macOS,
+  livepatch reserves this address range when the program starts.
 - On other targets, the API compiles to no-ops.
 
 ## Errors and crashes
@@ -135,14 +144,15 @@ When `patch()` returns an error, the running program does not change.
 
 | Error | Cause |
 | --- | --- |
-| `Build_Failed` | The build script failed or did not start. `output` has the compiler output. |
-| `No_Map` | Windows: the exe has no `.map` file (no `/MAP`). Linux: the exe is stripped. |
+| `Build_Failed` | The build script failed or did not start. `output` has the compiler output. `kind` is `.No_Separate_Modules` when the build made one object: the script must use `-use-separate-modules`. |
+| `No_Map` | Windows: the exe has no `.map` file (no `/MAP`). Linux and macOS: the exe is stripped. |
 | `No_Objects_Mapped` | An object file could not be read or rewritten. |
 | `Unresolved_Symbol` | The new code uses a symbol that `patch()` cannot bind, such as a new `@thread_local`. |
 | `Global_Grew` | Linux: a global stored by value (or a `@static` local) is larger in the patch than its storage in the exe or in an earlier patch. New code would write past its end. `name`, `old_size` and `new_size` tell which. |
 | `Global_Needs_Init` | The patch adds a global whose initial value the startup code computes, such as `n := count()` or a `map` literal. A patch does not run the startup code, so the global would stay zero. `name` is the global. |
-| `Load_Failed` | The patch module could not be linked or loaded. `output` has the linker output. |
-| `Breakpoint_In_Redirect` | Windows: two debugger breakpoints block the redirect. See [Debugging](#debugging). |
+| `Init_Proc_Added` | The patch adds an `@(init)` procedure, often through a new import. A patch does not run the startup code, so the procedure would not run. `name` is the procedure. |
+| `Load_Failed` | The patch module could not be linked or loaded. `output` has the linker output. macOS: also when `ld64.lld` is not installed. See [Linkers](#linkers). |
+| `Breakpoint_In_Redirect` | Debugger breakpoints at the start of a procedure block the redirect. See [Debugging](#debugging). |
 | `Commit_Failed` | The exe code could not be made writable. Linux: a hardened kernel or SELinux refuses `mprotect`. |
 | `Patch_In_Progress` | A patch from `patch_start()` is not finished. |
 
@@ -156,9 +166,9 @@ The strings in an error are on the heap. Free them with `error_delete(err)`.
   thread holds the allocator, I/O, or application lock, the hook waits forever. Allocate
   all memory for the migration before you call `patch()`.
 - **A type layout changes in a global stored by value.** The global keeps its old storage. On
-  Linux, `patch()` returns `Global_Grew` when the global is larger in the patch. On Windows, the
-  object files have no symbol sizes, so new code writes past the end and corrupts the next
-  global. When the size stays the same, new code reads the old bytes in the new layout. Put
+  Linux, `patch()` returns `Global_Grew` when the global is larger in the patch. On Windows and
+  macOS, the object files have no symbol sizes, so new code writes past the end and corrupts the
+  next global. When the size stays the same, new code reads the old bytes in the new layout. Put
   the state behind a pointer.
 - **A type layout changes and no post hook migrates the heap data.** New code reads data in
   the old layout.
@@ -249,28 +259,39 @@ In an optimized build, the debugger can show some locals as optimized out.
 | `msvc` (MSVC `link.exe`) | Yes |
 | `lld` | Yes |
 
-Each linker needs `/OPT:NOREF /OPT:NOICF /MAP`. To use radlink, do not set `-linker:`. Odin
+Each linker needs `/OPT:NOREF /OPT:NOICF /MAP`. To use radlink, use `-linker:default`. Odin
 rejects `-linker:radlink` on Windows ("not supported on this platform"), but the default is
 radlink.
 
-`patch()` always links the patch DLL with `lld-link.exe` from the Odin install that built
-the exe. MSVC is not necessary for the patch.
+The example scripts select the linker of the exe and of the patch with one value, `LINKER`.
+They give it to `-linker:` and to `-define:LIVEPATCH_LINKER`. Set `LINKER` in the script, or in
+the environment before you build the exe.
+
+**Windows patch DLL:** `patch()` always links it with `lld-link.exe` from the Odin install that
+built the exe. `LIVEPATCH_LINKER` has no effect. MSVC is not necessary for the patch.
 
 **Linux exe:** any linker that Odin uses works (GNU `ld`, `lld`, `mold`), as a PIE or with
 `-reloc-mode:static`. A stripped exe or a fully static exe (`-static`) does not work.
 
-**Linux patch module:** `patch()` links it with lld, mold, or GNU `ld`. To select one, set
-`-define:LIVEPATCH_LD=<linker>` in the build script, or set the `LIVEPATCH_LD` environment
-variable. The environment variable overrides the define. `patch()` reads it on each patch.
-The value is a name to find on `PATH`, such as `mold` or `ld.lld-18`, or a full path.
+**Linux patch module:** `patch()` links it with lld, mold, or GNU `ld`. `LIVEPATCH_LINKER=lld`
+selects `ld.lld`, and `mold` selects `mold`. Another value is a name to find on `PATH`, such
+as `ld.lld-18`, or a full path.
 
-Without a value, `patch()` uses the first of `ld.lld`, `mold`, and `ld` that is on `PATH`.
+With `default`, `patch()` uses the first of `ld.lld`, `mold`, and `ld` that is on `PATH`.
+`patch()` finds the linker on the first patch, and uses it for each later patch.
 
 `patch()` runs the linker with `--version` to get its kind and its flags. GNU gold and other
 linkers are not used. If no known linker is found, `patch()` fails with `Load_Failed`.
 
 To add a linker, add its `--version` text and its flags to `LINKER_KINDS` in
 `livepatch/platform_linux.odin`.
+
+**macOS exe:** the linker that Odin uses (Apple `ld`) works. A stripped exe does not work.
+`patch()` then fails with `No_Map`.
+
+**macOS patch module:** `patch()` links it with `ld64.lld`. Install it with `brew install lld`.
+`patch()` looks for it in the Homebrew directories first, then on `PATH`. To use a different
+`ld64.lld`, set `LIVEPATCH_LINKER` to its full path.
 
 ## Debugging
 
@@ -285,6 +306,8 @@ Debugging works when:
   a DLL with a PDB, so no setup is necessary.
 - The debugger is gdb or lldb on Linux, with the setup in
   [Linux debugger setup](#linux-debugger-setup).
+- The debugger is lldb on macOS, with the setup in
+  [macOS debugger setup](#macos-debugger-setup).
 
 Debugging does not work when:
 
@@ -292,9 +315,10 @@ Debugging does not work when:
   again.
 - You set an lldb breakpoint by name, such as `main::helper`. lldb reads `::` as a C++ scope.
   Use a file and line, or `breakpoint set -r '^main::helper$'`.
-- On Windows, you set breakpoints on the `proc` line and the first line of a small procedure
-  before the first patch. `patch()` fails with `Breakpoint_In_Redirect`. Remove one of the
-  breakpoints and patch again.
+- You set breakpoints on the `proc` line and the first line of a small procedure before the
+  first patch. `patch()` fails with `Breakpoint_In_Redirect`. Remove one of the breakpoints and
+  patch again. On macOS, a breakpoint on the `proc` line alone can also cause this error, when
+  the first instruction of the procedure is not a stack change.
 
 A breakpoint on the `proc` line, set before the first patch, also stops once in the old exe
 copy on each call. The call then continues into the new code.
@@ -362,3 +386,21 @@ Thus give lldb the number. If you set `-define:LIVEPATCH_SIGNAL=<n>`, use `SIG<n
   "preRunCommands": ["process handle 62 --stop false --notify false --pass true"]
 }
 ```
+
+### macOS debugger setup
+
+macOS suspends the other threads without a signal, so lldb needs no signal setup. lldb learns
+of each patch through the GDB JIT interface, which is off by default. Turn it on once for each
+session, or put the command in `~/.lldbinit`:
+
+```
+settings set plugin.jit-loader.gdb.enable on
+```
+
+In VS Code or Zed with CodeLLDB, put the same command in `initCommands`, as in the Linux
+examples above, and leave out `preRunCommands`.
+
+When a debugger is attached, `patch()` runs `dsymutil` on each patch module. dsymutil
+collects the debug info of the patch into a `.dSYM` next to the module, and lldb reads it
+from memory. dsymutil comes with the Xcode command line tools. It adds about one second to
+each patch.

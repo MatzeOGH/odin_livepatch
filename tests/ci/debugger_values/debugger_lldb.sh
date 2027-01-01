@@ -10,18 +10,17 @@ if ! command -v "$LLDB" > /dev/null 2>&1; then
 	exit 0
 fi
 cd "$DIR" || exit 1
+# First argument register
+case $(uname -m) in arm64 | aarch64) ARG=x0 ;; *) ARG=rdi ;; esac
 
-# lldb learns of each patch through the GDB JIT interface, which is off by default. patch()
-# stops the other threads with signal 62, which lldb must give to the program. lldb reads
-# main::stop_v2 as a C++ scope, so the breakpoints are regexes. The commands for each stop run
-# in order after the continue that reaches it, not as commands of the breakpoint: there, lldb
-# runs each command in frame 0, and frame select has no effect on the next command. The stops
-# come in this order: stop_v2, loop_v3 (only when its argument i, in rdi, is 5), stop_v3,
-# stop_v4. Frame 1 is the patched caller. The global counter is in the exe.
-cat > lldb_commands.txt << 'EOF'
+# The GDB JIT interface is off by default. patch() stops the threads with signal 62.
+# Regex breakpoints: lldb reads main::stop_v2 as a C++ scope.
+# No breakpoint commands: frame select has no effect in them.
+# Stops: stop_v2, loop_v3 (i is 5), stop_v3, stop_v4. Frame 1 is the patched caller.
+cat > lldb_commands.txt << EOF
 settings set plugin.jit-loader.gdb.enable on
 breakpoint set -r ^main::stop_v2$
-breakpoint set -r ^main::loop_v3$ -c "$rdi == 5"
+breakpoint set -r ^main::loop_v3$ -c "\$$ARG == 5"
 breakpoint set -r ^main::stop_v3$
 breakpoint set -r ^main::stop_v4$
 process launch --stop-at-entry
@@ -32,7 +31,7 @@ frame select 1
 frame variable p total
 target variable -r ^main::counter$
 continue
-register read rdi
+register read $ARG
 frame select 1
 frame variable sum
 continue
@@ -68,7 +67,7 @@ expect_unoptimized 'scene_v2 in the stack'              'frame #1: .*main::scene
 expect_unoptimized 'drive in the stack'                 'frame #[0-9]+: .*main::drive'
 expect             'main of the exe in the stack'       'frame #[0-9]+: .*main::main'
 echo 'v3: a conditional breakpoint in a loop, an array, the global as v2 left it'
-expect             'loop variable i, as the argument'   'rdi = 0x0+5$'
+expect             'loop variable i, as the argument'   "$ARG = 0x0+5\$"
 expect_unoptimized 'sum so far'                         ' sum = 15$'
 expect_unoptimized 'array values'                       ' values = \(\[0\] = 66, \[1\] = 1, \[2\] = 14\)$'
 expect_unoptimized 'local total'                        ' total = 67$'
@@ -81,6 +80,6 @@ expect_unoptimized 'string argument label'              'label = \(data = "four"
 expect_unoptimized 'local doubled'                      ' doubled = 12$'
 expect             'the program finished'               'ALL OK'
 expect             'it exited normally'                 'exited with status = 0'
-loops=$(grep -c 'rdi = 0x0*5$' lldb.log)
+loops=$(grep -c "$ARG = 0x0*5\$" lldb.log)
 if [ "$loops" -ne 1 ]; then echo "  FAIL  the loop breakpoint stopped $loops times, not 1"; failed=1; fi
 exit $failed

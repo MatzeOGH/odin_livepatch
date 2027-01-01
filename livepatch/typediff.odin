@@ -1,15 +1,15 @@
-#+build windows amd64, linux amd64
+#+build windows amd64, linux amd64, darwin arm64
 package livepatch
 
 import "base:runtime"
 import "core:reflect"
 import "core:slice"
 
-diff_types :: proc(old_table, new_table: []^runtime.Type_Info, allocator := context.temp_allocator) -> []Type_Change {
-	old_by_name := named_types(old_table, allocator)
-	new_by_name := named_types(new_table, allocator)
+diff_types :: proc(old_table, new_table: []^runtime.Type_Info) -> []Type_Change {
+	old_by_name := named_types(old_table)
+	new_by_name := named_types(new_table)
+	changed_types := make([dynamic]Type_Change, context.temp_allocator)
 
-	changed := make([dynamic]Type_Change, 0, 0, allocator)
 	for new_type in new_table {
 		if new_type == nil {
 			continue
@@ -19,31 +19,31 @@ diff_types :: proc(old_table, new_table: []^runtime.Type_Info, allocator := cont
 		old_types := (old_by_name[name] or_continue)[:]
 		new_types := new_by_name[name][:]
 		if len(old_types) != len(new_types) {
-			old_types, new_types = in_file(old_types, file_of(new_type)), in_file(new_types, file_of(new_type))
+			old_types, new_types = types_in_file(old_types, file_of(new_type)), types_in_file(new_types, file_of(new_type))
 			if len(old_types) != len(new_types) {
 				continue
 			}
 		}
 		old_type := old_types[slice.linear_search(new_types, new_type) or_else 0]
 		if !types_equal(old_type, new_type) {
-			append(&changed, Type_Change{name = named.name, old = old_type, new = new_type})
+			append(&changed_types, Type_Change{name = named.name, old = old_type, new = new_type})
 		}
 	}
-	return changed[:]
+	return changed_types[:]
 }
 
-named_types :: proc(table: []^runtime.Type_Info, allocator: runtime.Allocator) -> map[Type_Name][dynamic]^runtime.Type_Info {
-	by_name := make(map[Type_Name][dynamic]^runtime.Type_Info, len(table), allocator)
+named_types :: proc(table: []^runtime.Type_Info) -> map[Type_Name][dynamic]^runtime.Type_Info {
+	by_name := make(map[Type_Name][dynamic]^runtime.Type_Info, len(table), context.temp_allocator)
 	for type_info in table {
 		if type_info == nil {
 			continue
 		}
 		named := type_info.variant.(^runtime.Type_Info_Named) or_continue
-		name := Type_Name{named.pkg, named.name}
-		if name not_in by_name {
-			by_name[name] = make([dynamic]^runtime.Type_Info, allocator)
+		_, types, just_inserted, _ := map_entry(&by_name, Type_Name{named.pkg, named.name})
+		if just_inserted {
+			types^ = make([dynamic]^runtime.Type_Info, context.temp_allocator)
 		}
-		append(&by_name[name], type_info)
+		append(types, type_info)
 	}
 	for _, &types in by_name {
 		slice.sort_by(types[:], proc(a, b: ^runtime.Type_Info) -> bool {
@@ -70,7 +70,7 @@ file_of :: proc(type_info: ^runtime.Type_Info) -> string {
 	return loc.file_path if loc != nil else ""
 }
 
-in_file :: proc(types: []^runtime.Type_Info, file: string) -> []^runtime.Type_Info {
+types_in_file :: proc(types: []^runtime.Type_Info, file: string) -> []^runtime.Type_Info {
 	start := 0
 	for start < len(types) && file_of(types[start]) != file {
 		start += 1
@@ -83,7 +83,7 @@ in_file :: proc(types: []^runtime.Type_Info, file: string) -> []^runtime.Type_In
 }
 
 // Only a named type can make a cycle, so an unnamed pointee is compared in full.
-elem_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
+elem_types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 	left_named, left_is_named := named_of(left)
 	right_named, right_is_named := named_of(right)
 	if left_is_named || right_is_named {
@@ -133,31 +133,31 @@ types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 
 	case ^runtime.Type_Info_Pointer:
 		right_variant := right.variant.(^runtime.Type_Info_Pointer) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Multi_Pointer:
 		right_variant := right.variant.(^runtime.Type_Info_Multi_Pointer) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Soa_Pointer:
 		right_variant := right.variant.(^runtime.Type_Info_Soa_Pointer) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Dynamic_Array:
 		right_variant := right.variant.(^runtime.Type_Info_Dynamic_Array) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Slice:
 		right_variant := right.variant.(^runtime.Type_Info_Slice) or_return
-		return elem_equal(left_variant.elem, right_variant.elem)
+		return elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Fixed_Capacity_Dynamic_Array:
 		right_variant := right.variant.(^runtime.Type_Info_Fixed_Capacity_Dynamic_Array) or_return
-		return left_variant.capacity == right_variant.capacity && elem_equal(left_variant.elem, right_variant.elem)
+		return left_variant.capacity == right_variant.capacity && elem_types_equal(left_variant.elem, right_variant.elem)
 
 	case ^runtime.Type_Info_Map:
 		right_variant := right.variant.(^runtime.Type_Info_Map) or_return
-		return elem_equal(left_variant.key, right_variant.key) && elem_equal(left_variant.value, right_variant.value)
+		return elem_types_equal(left_variant.key, right_variant.key) && elem_types_equal(left_variant.value, right_variant.value)
 
 	case ^runtime.Type_Info_Procedure:
 		right_variant := right.variant.(^runtime.Type_Info_Procedure) or_return
@@ -212,8 +212,8 @@ types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 		if left_variant.no_nil != right_variant.no_nil || left_variant.shared_nil != right_variant.shared_nil {
 			return false
 		}
-		for _, i in left_variant.variants {
-			if !types_equal(left_variant.variants[i], right_variant.variants[i]) {
+		for variant, i in left_variant.variants {
+			if !types_equal(variant, right_variant.variants[i]) {
 				return false
 			}
 		}
@@ -224,8 +224,8 @@ types_equal :: proc(left, right: ^runtime.Type_Info) -> bool {
 		if len(left_variant.names) != len(right_variant.names) {
 			return false
 		}
-		for _, i in left_variant.names {
-			if left_variant.names[i] != right_variant.names[i] || left_variant.values[i] != right_variant.values[i] {
+		for name, i in left_variant.names {
+			if name != right_variant.names[i] || left_variant.values[i] != right_variant.values[i] {
 				return false
 			}
 		}

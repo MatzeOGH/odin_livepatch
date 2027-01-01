@@ -58,6 +58,9 @@ function stop_count($state) {
     if ($state -match '(?m)^\s*stop_count: (\d+)') { [int]$Matches[1] } else { -1 }
 }
 
+$script:modules = 0 # patch modules that raddbg has loaded
+$script:refresh_at = $null
+
 # Waits for a stop after stop number $after, and returns the state. Empty after a time-out.
 # Right after a continue, the state can still show the old stop.
 function wait_stop($after, $seconds = 120) {
@@ -65,7 +68,21 @@ function wait_stop($after, $seconds = 120) {
     while (((Get-Date) - $start).TotalSeconds -lt $seconds) {
         Start-Sleep -Milliseconds 300
         $state = ipc 'state'
-        if ($state -match '(?m)^\s*running: 0\s*$' -and (stop_count $state) -gt $after) { return $state }
+        # A refresh (see below) also counts as a stop: accept only a breakpoint or the end of app.exe
+        if ($state -match '(?m)^\s*running: 0\s*$' -and (stop_count $state) -gt $after -and
+            $state -match 'explanation: ".*(hit a breakpoint|Not running)') { return $state }
+        # raddbg can miss the breakpoints of a module if its debug info is still loading. A new
+        # breakpoint (in a file that does not exist) makes raddbg set all breakpoints again. The
+        # script does this one time for each module, while app.exe waits.
+        $modules = [regex]::Matches($state, 'name:\s+".*lp_\w+\.dll"').Count
+        if ($modules -gt $script:modules) {
+            $script:modules = $modules
+            $script:refresh_at = (Get-Date).AddSeconds(2)
+        }
+        if ($script:refresh_at -and (Get-Date) -gt $script:refresh_at) {
+            $script:refresh_at = $null
+            ipc "add_breakpoint C:\refresh.odin:$modules" | Out-Null
+        }
     }
     return ''
 }
@@ -73,6 +90,7 @@ function wait_stop($after, $seconds = 120) {
 # A user file of its own: the test must not use or change the settings of the person who runs it
 $user = Join-Path $PSScriptRoot 'test.raddbg_user'
 Remove-Item -ErrorAction Ignore $user
+$env:RADDBG_WAIT = '1' # app.exe waits after each patch
 $debugger = Start-Process $raddbg -ArgumentList "--user:$user", (Join-Path $PSScriptRoot 'app.exe') -WorkingDirectory $PSScriptRoot -PassThru
 
 $failed = $false
@@ -121,6 +139,7 @@ try {
         check 'no stop in an old body' (-not $fourth)
     }
 } finally {
+    Remove-Item Env:RADDBG_WAIT
     ipc 'kill_all' | Out-Null
     ipc 'exit' | Out-Null
     Start-Sleep -Seconds 2

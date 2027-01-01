@@ -17,11 +17,10 @@ INTO=$(grep -n 'a step into target arrives here' main.odin | cut -d: -f1)
 
 # Each -ex runs on its own, so a command that fails does not stop the next ones. patch() stops
 # the other threads with signal 62, which gdb must give to the program.
-# At the stop of v1: step into target, show the frame, step over a line, read the locals, finish
-# target with its return value, continue. At the stops of v2 and v3: continue.
+# finish prints no return value (Odin sets DW_CC_nocall), so read rax.
 set -- --batch --nx -ex 'set pagination off' -ex 'set breakpoint pending on' \
 	-ex 'handle SIG62 nostop noprint pass' -ex "break main.odin:$CALL" -ex run \
-	-ex 'echo STOP\n' -ex step -ex 'backtrace 1' -ex next -ex 'info locals' -ex finish -ex continue
+	-ex 'echo STOP\n' -ex step -ex 'backtrace 1' -ex next -ex 'info locals' -ex finish -ex 'print (long)$rax' -ex continue
 for stop in 2 3; do
 	set -- "$@" -ex 'echo STOP\n' -ex continue
 done
@@ -37,7 +36,7 @@ expect() {
 expect 'stopped at the call three times'         '^STOP$' 3
 expect 'v1: step: arrived in target'             "^#0 +main::target .*main.odin:$INTO$"
 expect 'v1: the body of v1'                      '^body_version = 1$'
-expect 'v1: finish returns 21'                   '^Value returned is \$[0-9]+ = 21$'
+expect 'v1: finish returns 21'                   '^\$[0-9]+ = 21$'
 echo   '  KNOWN v2, v3: step into the patch (no debugger steps through the redirect stub)'
 expect 'v2: the code of v2 ran'                  'target\(10\) +22 \(want 22\) OK'
 expect 'v3: the code of v3 ran'                  'target\(10\) +23 \(want 23\) OK'

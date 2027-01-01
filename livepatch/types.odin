@@ -8,11 +8,11 @@ import "core:time"
 LIVEPATCH :: #config(LIVEPATCH, false)
 
 // The targets that livepatch patches. On any other, the API is a no-op stub.
-SUPPORTED_TARGET :: (ODIN_OS == .Windows || ODIN_OS == .Linux) && ODIN_ARCH == .amd64
+SUPPORTED_TARGET :: ((ODIN_OS == .Windows || ODIN_OS == .Linux) && ODIN_ARCH == .amd64) || (ODIN_OS == .Darwin && ODIN_ARCH == .arm64)
 
 // The sections of the migration hooks, for `@(link_section=...)`
-HOOK_PRE_SECTION  :: "lp_pre"
-HOOK_POST_SECTION :: "lp_post"
+HOOK_PRE_SECTION  :: "__DATA,lp_pre" when ODIN_OS == .Darwin else "lp_pre"
+HOOK_POST_SECTION :: "__DATA,lp_post" when ODIN_OS == .Darwin else "lp_post"
 
 Error :: union {
 	Build_Failed,
@@ -20,6 +20,7 @@ Error :: union {
 	No_Objects_Mapped,      // an object could not be read or rewritten
 	Unresolved_Symbol,
 	Global_Needs_Init,      // a global that the patch adds gets its value from code at startup
+	Init_Proc_Added,        // the patch adds an @(init) procedure, which only runs at startup
 	Global_Grew,            // a global stored by value is larger in the patch than its storage (Linux)
 	Load_Failed,            // the patch DLL could not be linked or loaded
 	Breakpoint_In_Redirect,
@@ -40,6 +41,7 @@ error_delete :: proc(err: Error) {
 	case Load_Failed:            delete(variant.output, heap)
 	case Unresolved_Symbol:      delete(variant.name, heap); delete(variant.object, heap)
 	case Global_Needs_Init:      delete(variant.name, heap)
+	case Init_Proc_Added:        delete(variant.name, heap)
 	case Global_Grew:            delete(variant.name, heap)
 	case Breakpoint_In_Redirect: delete(variant.procedures, heap)
 	}
@@ -57,24 +59,26 @@ Build_Error_Kind :: enum {
 	Cannot_Create_Dir,
 	Cannot_Run_Script,
 	Script_Failed,
+	No_Separate_Modules, // the build made one object: the script must use -use-separate-modules
 }
 
 No_Map            :: struct {}
 No_Objects_Mapped :: struct {}
 Unresolved_Symbol :: struct {name: string, object: string}
 Global_Needs_Init :: struct {name: string}
+Init_Proc_Added   :: struct {name: string}
 Global_Grew       :: struct {name: string, old_size, new_size: int}
 
 Load_Failed :: struct {
 	kind:     Load_Error_Kind,
 	os_error: Os_Error, // .Cannot_Write_File, .Cannot_Run_Linker, .Load_Library_Failed, and why the memory was refused for .No_Near_Memory, .No_Stub_Memory
-	output:   string,   // .Link_Failed: the linker output
+	output:   string,   // .Link_Failed: the linker output. .No_Near_Memory: the used memory (macOS)
 }
 Load_Error_Kind :: enum {
 	Exe_Path_Unknown,
 	Cannot_Write_File,
 	No_Near_Memory,       // no free address range near the exe for the DLL
-	No_Stub_Memory,       // no free address range near the exe for the redirect stubs
+	No_Stub_Memory,       // no free address range near the exe for the redirect stubs. macOS: more than 126MB of code, or all stubs are used
 	Cannot_Run_Linker,
 	Link_Failed,
 	Load_Library_Failed,

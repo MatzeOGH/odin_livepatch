@@ -33,13 +33,23 @@ worker :: proc() {
 
 setup :: proc() {
 	thread.create_and_start(worker)
-	time.sleep(20 * time.Millisecond)
+}
+
+// Waits up to 10 s for a full iteration of the worker
+worker_runs :: proc() -> bool {
+	before := sync.atomic_load(&calls)
+	start := time.tick_now()
+	for time.tick_since(start) < 10 * time.Second {
+		if sync.atomic_load(&calls) >= before + 2 { // the first iteration can use the old body
+			return true
+		}
+		time.sleep(time.Millisecond)
+	}
+	return false
 }
 
 checks :: proc(v: int) {
-	before := sync.atomic_load(&calls)
-	time.sleep(20 * time.Millisecond)
-	check("worker runs", sync.atomic_load(&calls) > before, true)
+	check("worker runs", worker_runs(), true)
 	check("worker sees the new body", sync.atomic_load(&seen), v)
 }
 

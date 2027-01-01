@@ -7,9 +7,10 @@ package main
 //
 // Known limit: in v2 and v3, a step into target must go through the jump from the old body of the
 // exe into the patch. The jump goes through a stub and a trampoline that have no symbols, and no
-// debugger can step through them. Thus the scripts step in v1 only, and print KNOWN for v2 and v3.
+// debugger can step through them. Thus the scripts step into it in v1 only, and print KNOWN for v2 and v3.
 
 import lp "../../../livepatch"
+import "core:c/libc"
 import "core:fmt"
 import "core:os"
 
@@ -21,7 +22,8 @@ zero: int
 target :: proc(n: int) -> int { // a step into target arrives here
 	body_version := VERSION
 	doubled := n * 2 // cdb reads body_version here
-	return doubled + body_version
+	far := int(libc.rand()) * zero // lldb steps over this call out of the patch
+	return doubled + body_version + far
 }
 
 // The test harness. Each test has its own copy. A test defines LAST_VERSION, setup and checks, or its own main.
